@@ -892,12 +892,21 @@ def plot_step2a_checkpoint(run: Run, rows: list, series: dict, r: dict, flags, o
                 t0 += dur + gap
         if r.get("baseline_V") == r.get("baseline_V"):
             ax.axhline(r["baseline_V"], color="k", lw=1.2, alpha=0.7, label=f"run baseline {r['baseline_V']:.3f} V ({r['baseline_source']})")
+        # droplet detection threshold ('noise' level of the droplets file), where known (0.4.0.dev16, Paweł 2026-12-07)
+        thr, tsrc = run.threshold, run.threshold_source
+        if thr is not None:
+            gap = f", {thr - r['baseline_V']:+.3f} V vs run baseline" if r.get("baseline_V") == r.get("baseline_V") else ""
+            ax.axhline(thr, color="0.35", ls="--" if tsrc == "metadata" else ":", lw=1.3,
+                       label=f"droplet detection threshold {thr:.3f} V" + (" (ASSUMED)" if tsrc == "assumed" else "") + gap)
+            lo_, hi_ = ax.get_ylim(); ax.set_ylim(lo_, hi_ + 0.6 * (hi_ - lo_))      # headroom: legend above the line
+        else:
+            ax.plot([], [], " ", label="droplet detection threshold: unknown")
         ax.set_xticks([t for t, _ in ticks]); ax.set_xticklabels([l for _, l in ticks])
         ch = r.get("baseline_change_rel")
         ax.set_title("run baseline" + (f" – change before → after {r['baseline_change_V']*1000:+.0f} mV ({ch*100:+.1f} %)" if ch is not None and ch == ch else ""),
                      loc="left", fontsize=9.5,
                      color=FLAG_COLOR if (ch is not None and ch == ch and abs(ch) > _bp(p, "flag_max_baseline_change_rel")) else "k")
-        ax.set_ylabel(f"PMT{sig} baseline [V]"); ax.legend(fontsize=7, loc="best")
+        ax.set_ylabel(f"PMT{sig} baseline [V]"); ax.legend(fontsize=7, loc="upper center" if thr is not None else "best")
     else:
         ax.set_axis_off(); ax.text(0.5, 0.5, "no VT – no run baseline", ha="center", va="center", transform=ax.transAxes)
     # levels
