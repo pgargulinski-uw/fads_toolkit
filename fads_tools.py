@@ -3154,12 +3154,13 @@ def _name_num(tok: str) -> float:
 
 def parse_file_name(name: str) -> dict:
     """What a LabVIEW file name says (since 0.4.0): ``name_kind`` (vt / droplets / other),
-    ``name_run`` ('01'), ``name_conc`` (tuple, from every '…mgml' in the name), ``name_flow`` (tuple, '…ulh'),
+    ``name_run`` ('01'), ``name_conc`` (tuple, from every '…mgml' in the name), ``name_flow`` (tuple of sample flows,
+    '…ulh', else 'droplets30' / 'droplets15+15'), ``name_oil_flow`` (tuple, 'oil600'; flows in µL/h),
     ``name_threshold`` ('noise…'), ``name_second`` (VT name ending in ' 2'), ``name_extra``
     (remaining words, e.g. 'pool', 'CLOGGED CHANNEL', 'flow with no droplets')."""
     s = str(name)
     kind = "vt" if re.match(r"(?i)^vt\b", s) else "droplets" if re.match(r"(?i)^droplets\b", s) else "other"
-    out = dict(name_kind=kind, name_run="", name_conc=(), name_flow=(), name_threshold=np.nan, name_second=False, name_extra="")
+    out = dict(name_kind=kind, name_run="", name_conc=(), name_flow=(), name_oil_flow=(), name_threshold=np.nan, name_second=False, name_extra="")
     if kind == "other":
         return out
     rest = re.sub(r"(?i)^(vt|droplets)\s*", "", s)
@@ -3177,8 +3178,13 @@ def parse_file_name(name: str) -> dict:
         rest = rest.replace(m.group(0), " ", 1)
     out["name_conc"] = tuple(conc)
     m = re.search(r"(\d+(?:\s*\+\s*\d+)*)\s*u\s*l\s*/?\s*h", rest, re.I)
+    if not m:                                         # 0.4.0.dev16: 'droplets30' / 'droplets15+15' / 'droplets 30' = sample flow(s), µL/h
+        m = re.search(r"\bdroplets\s*(\d+(?:\s*\+\s*\d+)*)\b", rest, re.I)
     if m:
         out["name_flow"] = tuple(float(x) for x in m.group(1).split("+")); rest = rest.replace(m.group(0), " ")
+    m = re.search(r"\boil\s*(\d+)\b", rest, re.I)     # 'oil600' = oil flow, µL/h (0.4.0.dev16)
+    if m:
+        out["name_oil_flow"] = (float(m.group(1)),); rest = rest.replace(m.group(0), " ")
     m = re.search(r"noise\s*([\d.]+)", rest, re.I)
     if m:
         try:
@@ -3366,7 +3372,7 @@ def timing_checks(t: pd.DataFrame, runs_csv: pd.DataFrame | None = None, sig: in
                     "(renaming keeps the save time; editing or re-saving changes it)")
     # how often each kind of file name carries a concentration / flow in this session
     nk = ok[ok.name_kind != "other"]
-    habit = {(k, col): float(g[col].map(bool).mean()) for k, g in nk.groupby("name_kind") for col in ["name_conc", "name_flow"]}
+    habit = {(k, col): float(g[col].map(bool).mean()) for k, g in nk.groupby("name_kind") for col in ["name_conc", "name_flow", "name_oil_flow"]}
     # order within a run
     order = {"vt": 0, "droplets": 1, "vt_after": 2}
     for rid, g in ok[ok.run_id != ""].groupby("run_id", sort=False):
@@ -3400,7 +3406,7 @@ def timing_checks(t: pd.DataFrame, runs_csv: pd.DataFrame | None = None, sig: in
             add("info", rid, dr.file.iloc[0], "protocol", "no VT after the droplets file (expected: VT → droplets → VT)")
         # names within the run
         names = g[g.name_kind != "other"]
-        for col, what in [("name_conc", "concentration"), ("name_flow", "flow")]:
+        for col, what in [("name_conc", "concentration"), ("name_flow", "flow"), ("name_oil_flow", "oil flow")]:
             vals = {r.file: getattr(r, col) for r in names.itertuples()}
             given = {k: v for k, v in vals.items() if v}
             if len(set(given.values())) > 1:
@@ -3677,10 +3683,10 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     chk = chk.sort_values("level", key=lambda x: x.map({"warning": 0, "info": 1}), kind="stable").reset_index(drop=True)
     cols = ["file", "role", "run_id", "saved", "size_MB", "exists", "in_runs_csv", "concentrations", "conc_source",
             "gain_V", "threshold_V", "threshold_source", "vt_to_droplets_min", "baseline_V", "seg_p20_min_V",
-            "seg_p20_max_V", "clog_suspect", "name_kind", "name_run", "name_conc", "name_flow", "name_threshold",
+            "seg_p20_max_V", "clog_suspect", "name_kind", "name_run", "name_conc", "name_flow", "name_oil_flow", "name_threshold",
             "name_second", "name_extra"]
     tt = t[cols].copy()
-    for c in ["name_conc", "name_flow"]:
+    for c in ["name_conc", "name_flow", "name_oil_flow"]:
         tt[c] = tt[c].map(_fmt_nums)
     tt.to_csv(out / "tables" / "file_timing.csv", index=False)
     chk.to_csv(out / "tables" / "timing_checks.csv", index=False)

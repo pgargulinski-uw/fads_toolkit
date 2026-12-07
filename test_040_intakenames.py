@@ -1,5 +1,6 @@
 """Verification of backlog item 15 (fads_tools 0.4.0.dev16): intake file names and the 'laser off, droplets flowing' reference.
-  1. parse_file_name: every concentration in a name ('PET 05mgml PET0 mgml' -> 0.5, 0), earlier forms unchanged;
+  1. parse_file_name: every concentration in a name ('PET 05mgml PET0 mgml' -> 0.5, 0), day-4 flows ('droplets30',
+     'droplets15+15' -> sample flow, 'oil600' -> oil flow, µL/h), earlier forms unchanged;
   2. step 1 WITHOUT runs.csv (day 4 as delivered, both chips): 'no laser' recognised – VT 01 laser off, VT 02 flow without
      droplets, VT 03 laser off with droplets flowing; no 'no laser-off trace' message any more;
   3. step 1 WITH runs.csv + experiment.yaml (chip folders): the three references from experiment.yaml;
@@ -30,6 +31,18 @@ for name, want in cases.items():
     n += not ok; print(f"  parse '{name}': {got} {'OK' if ok else f'expected {want}'}")
 bad["parser: every concentration, earlier forms unchanged"] = n
 bad["parser: threshold still read next to two concentrations"] = int(f.parse_file_name(list(cases)[1])["name_threshold"] != 0.1)
+fcases = {"VT 06 PET 05mgml PET0 mgml mix oil600 droplets15+15": ((15.0, 15.0), (600.0,)),
+          "droplets 04 PET 05mgml oil600 droplets30 noise012": ((30.0,), (600.0,)),
+          "VT 05 C+ oil600 droplets 30": ((30.0,), (600.0,)), "VT 04 droplets15": ((15.0,), ()),
+          "VT 03 1+01mgml 30ulh": ((30.0,), ()), "VT 04 flow with no droplets": ((), ()),
+          "VT 03 no laser droplets on PET 05mgml": ((), ())}
+n = 0
+for name, (wf, wo) in fcases.items():
+    p_ = f.parse_file_name(name); got = (p_["name_flow"], p_["name_oil_flow"])
+    ok = got == (wf, wo)
+    n += not ok; print(f"  flow '{name}': sample {got[0]}, oil {got[1]} {'OK' if ok else f'expected {(wf, wo)}'}")
+bad["parser: day-4 flow notation (droplets30, droplets15+15, oil600), ulh unchanged"] = n
+bad["parser: 'noise' threshold still read next to oil/droplets flows"] = int(f.parse_file_name(list(fcases)[1])["name_threshold"] != 0.12)
 
 # 2 + 3. step 1 roles
 want = {"VT 01 no laser no droplets oil on": "laser_off", "VT 02 no droplets oil on": "no_droplets",
@@ -45,6 +58,11 @@ for alias in ["day4_sads", "day4_lens"]:
         no_lo = r["checks"].message.str.contains("no laser-off trace").any()
         print(f"{alias} {mode}: roles {roles}; 'no laser-off trace' message: {bool(no_lo)}")
         bad[f"{alias} {mode}: three references recognised"] = len(miss) + int(no_lo)
+        if mode == "with runs.csv":
+            fw = r["checks"][r["checks"].message.str.contains("flow", case=False)]
+            nf = int((t.name_flow.map(bool)).sum())
+            print(f"{alias}: files with a sample flow in the name {nf}; flow warnings/infos {len(fw)}" + "".join("\n    " + m for m in fw.message))
+            bad[f"{alias} with runs.csv: flows read from names, no flow disagreement"] = int(nf == 0) + len(fw)
         if alias == "day4_sads" and mode == "with runs.csv":
             vt03_base = float(t.loc["VT 03 no laser droplets on PET 05mgml", "baseline_V"])
 
