@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev15"
+__version__ = "0.4.0.dev16"
 __date__ = "2026-12-07"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -134,8 +134,9 @@ class Run:
         return self.raw_dir / f if f else None
 
     def session_trace_path(self, kind):
-        """Per-session reference trace (since 0.4.0): kind = 'laser_off' (dark offset) or 'no_droplets'
-        (oil flowing, laser on). File name from config.yaml `experiment.<kind>_file`, else from
+        """Per-session reference trace (since 0.4.0): kind = 'laser_off' (dark offset), 'no_droplets'
+        (oil flowing, laser on) or 'laser_off_droplets' (laser off, droplets flowing; 0.4.0.dev16).
+        File name from config.yaml `experiment.<kind>_file`, else from
         experiment.yaml in the data folder; None when not recorded. Each is optional on its own."""
         key = f"{kind}_file"
         f = self.cfg.get("experiment", {}).get(key)
@@ -748,7 +749,7 @@ def run_step2a(run: Run, show=True) -> dict:
         items += [("VT before", run.vt_path, False), ("VT after", run.vt_after_path, False)]
     elif vts:
         items.append(("VT", vts[0], False))
-    for kind, lab in [("laser_off", "laser off"), ("no_droplets", "flow, no droplets")]:
+    for kind, lab in REFERENCE_LABELS.items():
         pth = run.session_trace_path(kind)
         if pth is not None:
             items.append((lab, pth, True))
@@ -781,6 +782,10 @@ def run_step2a(run: Run, show=True) -> dict:
         if base == base: r["baseline_minus_no_droplets_V"] = round(base - r["no_droplets_level_V"], 4)
     if "dark_level_V" in r and "no_droplets_level_V" in r:
         r["no_droplets_minus_dark_V"] = round(r["no_droplets_level_V"] - r["dark_level_V"], 4)
+    if "laser off, droplets" in by:                   # 0.4.0.dev16: does flowing droplets change the dark level?
+        r["laser_off_droplets_level_V"] = by["laser off, droplets"]["baseline_V"]
+        if "dark_level_V" in r:
+            r["laser_off_droplets_minus_dark_V"] = round(r["laser_off_droplets_level_V"] - r["dark_level_V"], 4)
     # median baseline of runs analysed so far (step 2a tables, else step 2)
     prev = previous_runs(run, "baseline_run.csv")
     if prev is None or "baseline_V" not in prev:
@@ -911,7 +916,8 @@ def plot_step2a_checkpoint(run: Run, rows: list, series: dict, r: dict, flags, o
     # level differences – in the text panel (inside the bar panel the box covered the lowest bar; Paweł 2026-12-04)
     sub = [f"{lab:<29s}{r[k]:+.3f} V" for k, lab in [("optical_background_V", "baseline − laser off"),
                                                        ("baseline_minus_no_droplets_V", "baseline − flow no droplets"),
-                                                       ("no_droplets_minus_dark_V", "flow no droplets − laser off")] if k in r]
+                                                       ("no_droplets_minus_dark_V", "flow no droplets − laser off"),
+                                                       ("laser_off_droplets_minus_dark_V", "laser off: droplets − none")] if k in r]
     # limits table
     ax = fig.add_subplot(gs[n, 2]); ax.set_axis_off()
     hdr = f"{'trace':<18s}{'trend':>9s}{'slow':>8s}{'fast SD':>9s}{'dip':>7s}"
@@ -3122,6 +3128,9 @@ def fig1_design(rc: pd.DataFrame, out_png,
     fig.tight_layout(); fig.savefig(out_png, dpi=120); plt.close(fig)
 
 
+REFERENCE_ROLES = ["laser_off", "no_droplets", "laser_off_droplets"]   # per-session reference traces (3rd since 0.4.0.dev16)
+REFERENCE_LABELS = {"laser_off": "laser off", "no_droplets": "flow, no droplets", "laser_off_droplets": "laser off, droplets"}
+
 _TIMING_SKIP = {"runs.csv", "experiment.yaml", "notes.md", "readme.md", "desktop.ini", "thumbs.db"}
 
 
@@ -3136,7 +3145,7 @@ def _name_num(tok: str) -> float:
 
 def parse_file_name(name: str) -> dict:
     """What a LabVIEW file name says (since 0.4.0): ``name_kind`` (vt / droplets / other),
-    ``name_run`` ('01'), ``name_conc`` (tuple, from '…mgml'), ``name_flow`` (tuple, '…ulh'),
+    ``name_run`` ('01'), ``name_conc`` (tuple, from every '…mgml' in the name), ``name_flow`` (tuple, '…ulh'),
     ``name_threshold`` ('noise…'), ``name_second`` (VT name ending in ' 2'), ``name_extra``
     (remaining words, e.g. 'pool', 'CLOGGED CHANNEL', 'flow with no droplets')."""
     s = str(name)
@@ -3150,13 +3159,14 @@ def parse_file_name(name: str) -> dict:
         out["name_run"] = m.group(1); rest = rest[m.end():]
     if kind == "vt" and re.search(r"\s2$", rest):
         out["name_second"] = True; rest = rest[:-2]
-    m = re.search(r"([\d.]+(?:\s*\+\s*[\d.]+)*)\s*mg\s*/?\s*ml", rest, re.I)
-    if m:
+    conc = []                                         # every concentration in the name (0.4.0.dev16: 'PET 05mgml PET0 mgml' -> 0.5, 0)
+    for m in list(re.finditer(r"([\d.]+(?:\s*\+\s*[\d.]+)*)\s*mg\s*/?\s*ml", rest, re.I)):
         try:
-            out["name_conc"] = tuple(_name_num(x) for x in m.group(1).split("+"))
+            conc += [_name_num(x) for x in m.group(1).split("+")]
         except ValueError:
             pass
-        rest = rest.replace(m.group(0), " ")
+        rest = rest.replace(m.group(0), " ", 1)
+    out["name_conc"] = tuple(conc)
     m = re.search(r"(\d+(?:\s*\+\s*\d+)*)\s*u\s*l\s*/?\s*h", rest, re.I)
     if m:
         out["name_flow"] = tuple(float(x) for x in m.group(1).split("+")); rest = rest.replace(m.group(0), " ")
@@ -3183,7 +3193,7 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
     *experiment_dir* (an analysis folder with run configs) or *data_dir* (+ *raw_dir* when the
     raw files sit in a subfolder). One row per file:
     ``saved`` (file modification time), ``size_MB``, ``role`` (vt / droplets / vt_after /
-    laser_off / no_droplets / other), ``run_id``, ``concentrations`` + ``conc_source``, ``gain_V``,
+    laser_off / no_droplets / laser_off_droplets / other), ``run_id``, ``concentrations`` + ``conc_source``, ``gain_V``,
     the parsed file name (``parse_file_name``), ``in_runs_csv`` and ``exists`` (a runs.csv entry
     whose file is missing keeps a row with ``exists`` False). Droplets files: ``threshold_V`` +
     ``threshold_source`` (runs.csv 'metadata'; an assumed value from the run's config 'assumed';
@@ -3193,7 +3203,9 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
     percentile over 10 segments) and ``clog_suspect`` (baseline > clog_baseline_factor × median
     VT baseline, step 2a rule).
     Without runs.csv, files are grouped by the run number in their names: 'VT NN … 2' = VT after,
-    names with 'no droplets' / 'laser off' / 'dark' = reference traces.
+    names with 'laser off' / 'no laser' / 'dark' = laser off (with 'droplets on' or a concentration: laser off,
+    droplets flowing), otherwise 'no droplets' = flow without droplets – reference traces. With runs.csv the
+    references come from experiment.yaml (``laser_off_file``, ``no_droplets_file``, ``laser_off_droplets_file``).
     """
     cfgs = {}
     if experiment_dir is not None:
@@ -3243,7 +3255,7 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
                                  threshold_source=src if role == "droplets" else "",
                                  run_vt_file=str(m.get("vt_file", "") or "").strip() if role == "droplets" else "",
                                  run_vt_after_file=str(m.get("vt_file_after", "") or "").strip() if role == "droplets" else ""))
-        for role in ["laser_off", "no_droplets"]:
+        for role in REFERENCE_ROLES:
             f = ey.get(f"{role}_file")
             if f and f not in seen:
                 seen.add(f); ex = (raw / f).exists()
@@ -3255,10 +3267,12 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
         pn = {f: parse_file_name(f) for f in files}
         for f in files:
             n = pn[f]; low = f.lower()
-            if n["name_kind"] == "vt" and re.search(r"no droplets|without droplets", low):
+            no_drop = re.search(r"no droplets|without droplets", low)
+            if n["name_kind"] == "vt" and re.search(r"no[ _-]?laser|without laser|laser[ _-]?off|dark", low):
+                flowing = not no_drop and (n["name_conc"] or re.search(r"droplets[ _-]?on", low))
+                role, rid = ("laser_off_droplets" if flowing else "laser_off"), ""     # laser off checked first (0.4.0.dev16)
+            elif n["name_kind"] == "vt" and no_drop:
                 role, rid = "no_droplets", ""
-            elif n["name_kind"] == "vt" and re.search(r"laser[ _-]?off|dark", low):
-                role, rid = "laser_off", ""
             elif n["name_kind"] == "other":
                 role, rid = "other", ""
             else:
@@ -3287,7 +3301,7 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
     for c in ["baseline_V", "seg_p20_min_V", "seg_p20_max_V", "vt_to_droplets_min"]:
         t[c] = np.nan
     if read_traces:
-        for i, r in t[t.role.isin(["vt", "vt_after", "laser_off", "no_droplets"]) & t.exists].iterrows():
+        for i, r in t[t.role.isin(["vt", "vt_after", *REFERENCE_ROLES]) & t.exists].iterrows():
             x = load_vt(raw / r.file)[f"pmt{sig}"].values
             seg = baseline_segments(x)
             t.loc[i, ["baseline_V", "seg_p20_min_V", "seg_p20_max_V"]] = [round(vt_baseline(x), 4), round(seg.min(), 4), round(seg.max(), 4)]
@@ -3321,7 +3335,7 @@ def timing_checks(t: pd.DataFrame, runs_csv: pd.DataFrame | None = None, sig: in
     out = []
     add = lambda lv, rid, f, chk, msg: out.append(dict(level=lv, run_id=rid, file=f, check=chk, message=msg))
     ok = t[t.exists].copy()
-    data = ok[ok.role.isin(["vt", "droplets", "vt_after", "laser_off", "no_droplets"]) | ok.name_kind.isin(["vt", "droplets"])]
+    data = ok[ok.role.isin(["vt", "droplets", "vt_after", *REFERENCE_ROLES]) | ok.name_kind.isin(["vt", "droplets"])]
     for r in t[~t.exists].itertuples():
         add("warning", r.run_id, r.file, "missing file", f"listed in runs.csv as {r.role} but not found in the data folder")
     if t.attrs.get("runs_csv"):
@@ -3672,7 +3686,7 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     md = [f"# Step 1 – file timing check{' – ' + exp_label if exp_label else ''}", "",
           f"fads_tools {__version__} · raw folder `{t.attrs['raw_dir']}` · runs from {src}", "",
           f"- files: {int(t.exists.sum())} ({int((t.role == 'vt').sum() + (t.role == 'vt_after').sum())} VT, "
-          f"{int((t.role == 'droplets').sum())} droplets, {int(t.role.isin(['laser_off', 'no_droplets']).sum())} reference, "
+          f"{int((t.role == 'droplets').sum())} droplets, {int(t.role.isin(REFERENCE_ROLES).sum())} reference, "
           f"{int((t.role == 'other').sum())} other)",
           f"- saved {t.saved.min():%Y-%m-%d %H:%M} – {t.saved.max():%H:%M}",
           f"- checks: {nw} warning(s), {ni} info", "", "## Experiment description", ""]
@@ -3771,11 +3785,11 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
         for ax_ in axs:
             ax_.axvspan(r.saved - pad, r.saved + pad, color="tab:red", alpha=0.12)
         a.text(r.saved, cmax * 0.5, f"run {r.run_id}:\nclog?", color="tab:red", fontsize=8, ha="center")
-    oth = t[t.role.isin(["other", "laser_off", "no_droplets"])].reset_index(drop=True)
+    oth = t[t.role.isin(["other", *REFERENCE_ROLES])].reset_index(drop=True)
     for i, r in oth.iterrows():
         for ax_ in axs:
             ax_.axvline(r.saved, color="0.5", ls=":", lw=1)
-        lab = notes.get(r.file, {"laser_off": "laser-off trace", "no_droplets": "flow without droplets"}.get(r.role, r.file))
+        lab = notes.get(r.file, {"laser_off": "laser-off trace", "no_droplets": "flow without droplets", "laser_off_droplets": "laser off, droplets flowing"}.get(r.role, r.file))
         a.text(r.saved, cmax * (1.33 - 0.12 * (i % 3)), " " + lab, fontsize=7.5, color="0.35", ha="left", va="top")
     a.scatter([], [], marker="s", s=55, facecolor="white", edgecolor="0.3", lw=1.8, label="VT file (raw trace; before / after)")
     a.scatter([], [], marker="o", s=70, color="0.6", edgecolor="k", label="droplets file")
@@ -3790,9 +3804,9 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
     a.grid(alpha=.3)
     for b, g in zip(axs[1:], gains):
         sel = (t.gain_V == g) if g == g else t.gain_V.isna()
-        sel_ref = t.role.isin(["laser_off", "no_droplets"])
+        sel_ref = t.role.isin(REFERENCE_ROLES)
         tg = t[sel | (sel_ref if len(gains) == 1 else False)]
-        v = tg[tg.role.isin(["vt", "vt_after", "laser_off", "no_droplets"]) & ~tg.clog_suspect]
+        v = tg[tg.role.isin(["vt", "vt_after", *REFERENCE_ROLES]) & ~tg.clog_suspect]
         b.vlines(v.saved, v.seg_p20_min_V, v.seg_p20_max_V, color="tab:blue", lw=5, alpha=0.3,
                  label="range within the VT (20th pct., 10 segments)")
         vv = v[v.role.isin(["vt", "vt_after"])]
@@ -3801,9 +3815,9 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
         for r, lv in zip(vv.itertuples(), _stagger(list(vv.saved), span * 0.04)):
             b.annotate(f"{r.run_id}{' after' if r.role == 'vt_after' else ''}: {r.baseline_V:.3f}", (r.saved, r.baseline_V),
                        xytext=(6, (-3, 7, -13)[lv]), textcoords="offset points", fontsize=8)
-        for r in v[v.role.isin(["laser_off", "no_droplets"])].itertuples():
+        for r in v[v.role.isin(REFERENCE_ROLES)].itertuples():
             b.plot(r.saved, r.baseline_V, "D", color="0.3")
-            b.annotate(f"{'laser off' if r.role == 'laser_off' else 'no droplets'}: {r.baseline_V:.3f}", (r.saved, r.baseline_V),
+            b.annotate(f"{ {'laser_off': 'laser off', 'no_droplets': 'no droplets', 'laser_off_droplets': 'laser off, droplets'}[r.role] }: {r.baseline_V:.3f}", (r.saved, r.baseline_V),
                        xytext=(6, -3), textcoords="offset points", fontsize=8)
         dr = tg[tg.role == "droplets"]
         known = dr[dr.threshold_V.notna()]
