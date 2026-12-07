@@ -1,0 +1,45 @@
+<!DOCTYPE html><html><head><meta charset='utf-8'><title>FADS experiment record</title><style>
+@page { size: A4 landscape; margin: 0; }
+* { box-sizing: border-box; }
+body { font-family: Arial, Helvetica, sans-serif; font-size: 9pt; color: #111; margin: 0; }
+.sheet { width: 297mm; height: 210mm; display: flex; page-break-after: always; overflow: hidden; }
+.sheet:last-child { page-break-after: auto; }
+.half { width: 148.5mm; height: 210mm; padding: 11mm 11mm 8mm 12mm; position: relative; }
+.half + .half { border-left: 0.3mm dashed #999; }
+.foot { position: absolute; left: 12mm; right: 11mm; bottom: 6mm; font-size: 7.5pt; color: #444;
+        display: flex; justify-content: space-between; }
+h1 { font-size: 14pt; margin: 0 0 1.5mm; }
+h2 { font-size: 11pt; margin: 5mm 0 1.5mm; border-bottom: 0.4mm solid #111; padding-bottom: 0.6mm; }
+h2:first-child { margin-top: 0; }
+p.note { margin: 0 0 2mm; font-size: 8pt; color: #333; line-height: 1.3; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+td, th { border: 0.25mm solid #555; padding: 0.6mm 1.2mm; vertical-align: top; height: 8mm; }
+th { background: #e8e8e8; text-align: left; font-size: 8pt; height: 6mm; }
+td.l { background: #f3f3f3; font-size: 8pt; }
+td.tall { height: 14mm; }
+ul.check { list-style: none; padding: 0; margin: 0; }
+ul.check li { margin: 0 0 2.5mm; line-height: 1.35; }
+ul.check li::before { content: "\2610"; font-size: 12pt; margin-right: 1.5mm; vertical-align: -0.6mm; }
+.line { border-bottom: 0.25mm solid #555; height: 8mm; }
+</style></head><body><div class="sheet"><div class="half"><h1>FADS experiment record</h1>
+<p class="note">Fill in during the session; write &ldquo;unknown&rdquo; rather than guess. File names and times
+come from the files &ndash; record only what the files do not hold.</p>
+<h2>Experiment</h2>
+<table><colgroup><col style="width:36%"><col></colgroup><tr><td class="l">Date</td><td></td></tr><tr><td class="l">Operators</td><td></td></tr><tr><td class="l">Aim</td><td class="tall"></td></tr></table>
+<h2>Setup</h2>
+<table><colgroup><col style="width:36%"><col></colgroup><tr><td class="l">Chip</td><td></td></tr><tr><td class="l">Optics (fibers, NA, Z)</td><td></td></tr><tr><td class="l">Laser power, ND filter</td><td></td></tr><tr><td class="l">PMT1: role, voltage [V]</td><td></td></tr><tr><td class="l">PMT2: role, voltage [V]</td><td></td></tr><tr><td class="l">Oil, surfactant</td><td></td></tr><tr><td class="l">Non-default settings</td><td class="tall"></td></tr></table><div class="foot"><span>Date ________</span><span>p. 1 / 4</span></div></div><div class="half"><h2>Samples</h2>
+<table><colgroup><col style="width:28%"><col style="width:36%"><col style="width:36%"></colgroup><tr><th>Name in files</th><th>What, concentration</th><th>Prepared (date), in pool?</th></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr></table>
+<h2>Checklist</h2>
+<ul class="check">
+<li>Laser-off trace at session start</li>
+<li>Every run: VT &rarr; droplets &rarr; VT</li>
+<li>Threshold in every droplets file name</li>
+<li>Screenshots of settings (laser, PMT, threshold)</li>
+</ul><div class="foot"><span>Date ________</span><span>p. 2 / 4</span></div></div></div><div class="sheet"><div class="half"><h2>Run log</h2>
+<p class="note">One row per run, in the order recorded. Sample as concentration(s) or pool; flow as 30 or 15 + 15.</p>
+<table><colgroup><col style="width:10%"><col style="width:22%"><col style="width:16%"><col style="width:12%"><col style="width:40%"></colgroup><tr><th>Run</th><th>Sample</th><th>Flow [&micro;L/h]</th><th>Thr. [V]</th><th>Comment</th></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td><td></td><td></td></tr></table><div class="foot"><span>Date ________</span><span>p. 3 / 4</span></div></div><div class="half"><h2>Events and changes</h2>
+<p class="note">Realignment, gain / threshold / laser changes, clogs, bubbles, merged droplets, chip change,
+files repeated or renamed.</p>
+<table><colgroup><col style="width:16%"><col style="width:84%"></colgroup><tr><th>After run</th><th>What happened / changed (from &rarr; to)</th></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr><tr><td></td><td></td></tr></table>
+<h2>Problems / check in the data</h2>
+<div class="line"></div><div class="line"></div><div class="line"></div><div class="line"></div><div class="line"></div><div class="foot"><span>Date ________</span><span>p. 4 / 4</span></div></div></div></body></html>
