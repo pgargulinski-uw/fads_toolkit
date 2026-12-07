@@ -1,8 +1,8 @@
 # fads_toolkit — shared analysis tools
 
-- `fads_tools.py` — shared functions (loading, QC, cleaning, populations, readouts, plots, step 6 comparison, summary figures, report). Version 0.4.0.dev14 (2026-12-07).
+- `fads_tools.py` — shared functions (loading, QC, cleaning, populations, readouts, plots, step 6 comparison, summary figures, report). Version 0.4.0.dev15 (2026-12-07).
 - `test_030.py`, `test_030_figs.py` — verification of the step 6 functions against the 261130 tables and checkpoint figures.
-- `test_040_baseline.py`, `test_040_step2.py`, `test_040_regress.py`, `test_040_readouts.py`, `test_040_wiring.py`, `test_040_composition.py`, `test_040_timing.py`, `test_040_ridge.py`, `test_040_zeroconc.py` — step 2a metrics on all VTs, two-VT / reference-trace cases, step 2a + 2 regression against 0.3.2, standard readouts against the 261201 day-1-vs-day-2 tables, steps 5 / 6C with the readouts.
+- `test_040_baseline.py`, `test_040_step2.py`, `test_040_regress.py`, `test_040_readouts.py`, `test_040_wiring.py`, `test_040_composition.py`, `test_040_timing.py`, `test_040_ridge.py`, `test_040_zeroconc.py`, `test_040_vtdefaults.py` — step 2a metrics on all VTs, two-VT / reference-trace cases, step 2a + 2 regression against 0.3.2, standard readouts against the 261201 day-1-vs-day-2 tables, steps 5 / 6C with the readouts.
 - `testdata.py` + `local_datasets.yaml` — where the tests find their data (see *Test datasets* below).
 - `templates/` — notebook templates: intake, per-run (steps 2a–5), comparison.
 - `dev/` — development material (e.g. `baseline_within_recording_explained.png`: what the step 2a measures mean).
@@ -42,6 +42,7 @@ Threshold-independent droplet amplitudes from the VT trace(s) – use when the d
 ```python
 r = f.Run(r'...unsun_02'); out = f.run_vt_readout(r, bands={'0.1': (0.12, 0.5)})   # bands optional; None = one population
 ```
+Settings (0.4.0.dev15): detection `det_v=` / `params.vt_det_v` (default 0.03 V above the local baseline), droplet FWHM range `fwhm_us=` / `params.vt_fwhm_us` (default 400–2400 µs; a warning names the band when > 30 % of its pulses fall outside – e.g. long flat lens pulses – widen it after review). The values used are written to `vt_readout.csv` and the summary. Noise SD from a fixed ±0.04 V window (independent of det_v).
 Outputs `cache/vt_local_pulses.csv`, `tables/vt_readout.csv`, `tables/threshold_capture.csv`, `vt_readout_checkpoint.png`, `vt_readout_summary.md`. Lower-level: `vt_local_pulses`, `vt_local_populations`, `threshold_capture`.
 
 ## Useful parameters and helpers (steps 2–5)
@@ -105,7 +106,7 @@ Verification: each port must reproduce the 261201 tables to the decimal (as `tes
 11. **VT-area readout + length rule** as toolkit functions: area = Σ(raw − local baseline) over the pulse (threshold-free); length rule C = remove only droplets longer than the negative control's p95 (merged), keep shorter ones (digested droplets can be short / spiky). Port from the day 4 analysis scripts; must reproduce their tables to the decimal.
 12. **Automatic step 3 window misplaced** (3 of 5 SADS runs on day 4): run 04 lower edge at the FWHM mode (cut the cluster in half); run 05 picked the short ~100 µs events instead of the droplets.
 13. ✅ (0.4.0.dev14, `blank_max_ratio`) **Concentration-0 populations in step 4** (positive control): k = centre / concentration = ∞ and the centre is taken from the wrong peak → manual centre needed.
-14. **`run_vt_readout` defaults:** detection 0.08 V misses dim populations (~0.07 V; 0.03 V validated on the no-droplets trace); the 400–2400 µs FWHM filter drops long flat pulses (lens chip).
+14. ✅ (0.4.0.dev15, `vt_det_v` / `vt_fwhm_us`) **`run_vt_readout` defaults:** detection 0.08 V misses dim populations (~0.07 V; 0.03 V validated on the no-droplets trace); the 400–2400 µs FWHM filter drops long flat pulses (lens chip).
 15. **Intake file names:** without runs.csv, `no laser` in a file name is not recognised (reported "no laser-off trace"); no role for a "laser off, droplets flowing" reference; the name parser misses `PET0 mgml` (space before the unit).
 16. **Per-chip run logs at intake:** the description parser reads only the first run-log table; a session on two chips needs one run log per chip (goes with item 8).
 17. **`find_data_root` in chip-subfolder analyses** misses `local_config.yaml` one level deeper (currently needs `FADS_DATA_ROOT`).

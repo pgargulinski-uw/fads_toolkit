@@ -1,6 +1,7 @@
 """0.4.0.dev11 – VT-pulse readout (backlog item 10): the toolkit port must reproduce the prototype tables to the decimal.
 Prototype: day 3 analysis folder, 06_comparison/step6.py (pulses + populations) and pre/vt_pulse_analysis.py
-(day 1 validation, run 02 threshold capture). run_vt_readout is exercised on a scratch copy of 261202 run 02."""
+(day 1 validation, run 02 threshold capture). run_vt_readout is exercised on a scratch copy of 261202 run 02.
+The prototype used det_v 0.08 V (default 0.03 V since 0.4.0.dev15) - passed explicitly here."""
 import sys, shutil, tempfile
 from pathlib import Path
 import numpy as np, pandas as pd
@@ -24,7 +25,7 @@ ok_p, ok_pop, ok_typ = True, True, True
 for day, rid, raw, files, bands in SPEC:
     ps = []
     for fn in files:
-        q = f.vt_local_pulses(f.load_vt(raw / fn).pmt2.to_numpy(np.float64)); q.insert(0, "file", fn); ps.append(q)
+        q = f.vt_local_pulses(f.load_vt(raw / fn).pmt2.to_numpy(np.float64), det_v=0.08); q.insert(0, "file", fn); ps.append(q)
     p = pd.concat(ps, ignore_index=True)
     ref = typed[(typed.day == day) & (typed.run_id == rid)].reset_index(drop=True)
     same = len(p) == len(ref) and all(np.allclose(p[c].round(5), ref[c], atol=1e-9) for c in cols)
@@ -44,7 +45,7 @@ res["main populations identical (n, median, IQR, mode, CV)"] = ok_pop
 V = pd.read_csv(E3 / "06_comparison/pre/validation.csv", dtype={"run_id": str})
 d1 = pd.read_csv(td.data("day1") / "runs.csv", dtype=str).fillna("").set_index("run_id"); okv = True
 for r in V[V.day == "day 1"].itertuples():
-    p = f.vt_local_pulses(f.load_vt(td.data("day1") / d1.loc[r.run_id, "vt_file"]).pmt2.to_numpy(np.float64))
+    p = f.vt_local_pulses(f.load_vt(td.data("day1") / d1.loc[r.run_id, "vt_file"]).pmt2.to_numpy(np.float64), det_v=0.08)
     okv &= abs(p.amp_raw_V.median() - r.vt_amp_raw_V) < 5e-5 and abs(p.amp_sm_V.median() - r.vt_amp_sm_V) < 5e-5 and len(p) == r.n_vt
 res["day 1 validation medians identical (7 runs)"] = okv
 # run 02 threshold capture (prototype: all pulses, threshold 2.0 V: 2.3 % reached, advice 0.11 V)
@@ -55,7 +56,7 @@ res["run 02 capture: 2.3 % reached, advice 0.11 V, gap 0.431 V"] = round(tc["sha
 with tempfile.TemporaryDirectory() as tmp:
     rd = Path(tmp) / td.analysis_name("day3") / "runs" / "run_02"; rd.mkdir(parents=True)
     shutil.copy(E3 / "runs/run_02/config.yaml", rd / "config.yaml")
-    run = f.Run(rd, data_root=DATA); out = f.run_vt_readout(run, bands={"0.1": (0.12, 0.5)})
+    run = f.Run(rd, data_root=DATA); out = f.run_vt_readout(run, bands={"0.1": (0.12, 0.5)}, det_v=0.08)
     q = out["populations"].iloc[0]; ref = popsP[(popsP.day == "day 3") & (popsP.run_id == "02")].iloc[0]
     res["run_vt_readout run 02: same population, files written"] = (q.n == ref.n and abs(q.median_V - ref.median_V) < 5e-5
         and all((rd / x).exists() for x in ["cache/vt_local_pulses.csv", "tables/vt_readout.csv", "tables/threshold_capture.csv", "vt_readout_checkpoint.png", "vt_readout_summary.md"]))

@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev14"
+__version__ = "0.4.0.dev15"
 __date__ = "2026-12-07"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -4918,21 +4918,23 @@ def render_report(md_path, out_html, out_pdf=None) -> None:
 #  VT-pulse readout (since 0.4.0.dev11, backlog item 10)
 # =============================================================================
 
-def vt_local_pulses(x, sampling_us: float = 5.0, det_v: float = 0.08, min_dur_us: float = 200,
-                    smooth_us: float = 50, base_window_ms: float = 40) -> pd.DataFrame:
+def vt_local_pulses(x, sampling_us: float = 5.0, det_v: float = 0.03, min_dur_us: float = 200,
+                    smooth_us: float = 50, base_window_ms: float = 40, noise_win_v: float = 0.04) -> pd.DataFrame:
     """Droplet pulses measured directly in a VT trace, amplitude above the LOCAL baseline – independent of the
     FPGA threshold (Paweł 2026-12-04: 'VT files more useful' when the threshold is badly placed).
 
     Local baseline = running median over ~*base_window_ms* (on every 20th sample). Detection: the *smooth_us*
     moving average > local baseline + *det_v* for >= *min_dur_us*. Per pulse: ``local_base_V``, ``peak_raw_V`` /
     ``amp_raw_V`` (raw maximum, as the FPGA), ``amp_sm_V`` (smoothed peak, less noise bias), ``fwhm_sm_us``
-    (smoothed trace above base + amp_sm/2), ``dur_us``. attrs: ``noise_sd_V`` (samples within det_v/2 of the local
-    baseline), ``duration_s``. Validated on 261130 singles (0.2–1 mg/mL within ±1.7 % of the droplets files)."""
+    (smoothed trace above base + amp_sm/2), ``dur_us``. attrs: ``noise_sd_V`` (raw samples whose smoothed trace is within
+    *noise_win_v* of the local baseline – fixed, so the noise and SNR do not depend on det_v), ``duration_s``.
+    Validated on 261130 singles (0.2–1 mg/mL within ±1.7 % of the droplets files). Default det_v 0.03 V since 0.4.0.dev15
+    (was 0.08 V: missed dim populations ~0.07 V on day 4; days 1–3 main populations unchanged within 1 %)."""
     x = np.asarray(x, np.float64); n_sm = max(1, int(round(smooth_us / sampling_us)))
     sm = np.convolve(x, np.ones(n_sm) / n_sm, "same")
     k = int(round(base_window_ms * 1000 / sampling_us / 20)) | 1
     base = median_filter(x[::20], size=k, mode="nearest").repeat(20)[:len(x)]
-    noise = float(np.std((x - base)[np.abs(sm - base) < det_v / 2]))
+    noise = float(np.std((x - base)[np.abs(sm - base) < noise_win_v]))
     above = sm > base + det_v
     d = np.diff(above.astype(np.int8)); st = np.where(d == 1)[0] + 1; en = np.where(d == -1)[0] + 1
     if len(en) and len(st) and en[0] < st[0]:
@@ -4988,24 +4990,38 @@ def threshold_capture(p: pd.DataFrame, thresholds_above_base=None, threshold_V=N
     return out
 
 
-def run_vt_readout(run, bands=None, show: bool = False, **pulse_kw) -> dict:
+def run_vt_readout(run, bands=None, show: bool = False, fwhm_us=None, **pulse_kw) -> dict:
     """Optional per-run readout from the VT trace(s) (VT before + after pooled), since 0.4.0.dev11.
 
     *bands* {label: (lo_V, hi_V)}: amplitude search band per expected population (e.g. {'0.1': (0.12, 0.5)});
-    None = one population over (det_v, 10 V). Writes cache/vt_local_pulses.csv, tables/vt_readout.csv (one row per
-    population), tables/threshold_capture.csv, vt_readout_checkpoint.png, vt_readout_summary.md. Threshold-
+    None = one population over (det_v, 10 V). Detection level and droplet FWHM range (0.4.0.dev15): argument
+    ``det_v`` / *fwhm_us*, else ``params.vt_det_v`` / ``params.vt_fwhm_us`` of the run config, else 0.03 V / 400–2400 µs;
+    the values used are written to vt_readout.csv and the summary, and a flag is raised when > 30 % of a band's pulses
+    fall outside the FWHM range (e.g. long flat lens pulses). Writes cache/vt_local_pulses.csv, tables/vt_readout.csv
+    (one row per population), tables/threshold_capture.csv, vt_readout_checkpoint.png, vt_readout_summary.md. Threshold-
     independent; the droplets-file threshold (if known) is only used to report how much of the main pulses reached it."""
     files = [x for x in [run.vt_path, run.vt_after_path] if x is not None]
+    pulse_kw.setdefault("det_v", float(run.p.get("vt_det_v", 0.03)))
+    fwhm_us = tuple(float(v) for v in (fwhm_us if fwhm_us is not None else run.p.get("vt_fwhm_us", (400, 2400))))
     us = run.p.get("sampling_us", 5.0); ps, nz, dur = [], [], 0.0
     for f in files:
         q = vt_local_pulses(load_vt(f, us)[f"pmt{run.sig}"].to_numpy(np.float64), us, **pulse_kw)
         nz.append(q.attrs["noise_sd_V"]); dur += q.attrs["duration_s"]; q.insert(0, "file", f.name); ps.append(q)
     p = pd.concat(ps, ignore_index=True) if ps else pd.DataFrame(columns=["file", "t_s", "local_base_V", "peak_raw_V", "amp_raw_V", "amp_sm_V", "fwhm_sm_us", "dur_us"])
-    det = pulse_kw.get("det_v", 0.08); bands = bands or {"all": (det, 10.0)}
+    det = pulse_kw["det_v"]; bands = bands or {"all": (det, 10.0)}
     if len(p):
-        pops, typ = vt_local_populations(p, bands); p["type"] = typ
+        pops, typ = vt_local_populations(p, bands, fwhm_us=fwhm_us); p["type"] = typ
     else:
         pops = pd.DataFrame(); p["type"] = []
+    flags = []                                        # band pulses outside the FWHM range (item 14)
+    for lab, (lo, hi) in bands.items():
+        b = p[(p.amp_sm_V >= lo) & (p.amp_sm_V <= hi)] if len(p) else p
+        for kind, sel, side in [("longer", b.fwhm_sm_us >= fwhm_us[1] if len(b) else [], "upper"),
+                                ("shorter", b.fwhm_sm_us < fwhm_us[0] if len(b) else [], "lower")]:
+            n_out = int(np.sum(sel))
+            if len(b) >= 10 and n_out > 0.3 * len(b):
+                flags.append(("warning", f"band {lab}: {n_out} of {len(b)} pulses {kind} than the FWHM range {fwhm_us[0]:.0f}–{fwhm_us[1]:.0f} µs "
+                                         f"(their median FWHM {b[sel].fwhm_sm_us.median():.0f} µs) – check; change the {side} limit with params.vt_fwhm_us"))
     noise = float(np.mean(nz)) if nz else np.nan
     main = p[p["type"].astype(str).str.startswith("main")]
     thr = run.threshold; tc = threshold_capture(main, threshold_V=thr)
@@ -5014,6 +5030,7 @@ def run_vt_readout(run, bands=None, show: bool = False, **pulse_kw) -> dict:
         pops["snr"] = pops["median_V"] / noise if "median_V" in pops else np.nan
         pops["threshold_V"] = thr; pops["share_reaching_threshold"] = tc.get("share_reached", np.nan)
         pops["threshold_gap_median_V"] = tc.get("gap_median_V", np.nan); pops["advice_threshold_above_base_V"] = tc["advice_V"]
+        pops["det_v"] = det; pops["fwhm_lo_us"], pops["fwhm_hi_us"] = fwhm_us
     p.to_csv(run.dir / "cache" / "vt_local_pulses.csv", index=False)
     pops.to_csv(run.table("vt_readout.csv"), index=False); tc["curve"].to_csv(run.table("threshold_capture.csv"), index=False)
     # ---- checkpoint
@@ -5035,7 +5052,10 @@ def run_vt_readout(run, bands=None, show: bool = False, **pulse_kw) -> dict:
         ax[2].axvline(tc["advice_V"], c="#1baf7a", ls=":", label=f"<= {tc['advice_V']:.2f} V captures {tc['target']:.0%}")
     ax[2].set(xlabel="threshold above local baseline [V]", ylabel="main pulses captured [%]", title="what a threshold would capture")
     ax[2].legend(fontsize=7); ax[2].grid(alpha=.3)
-    fig.suptitle(f"VT readout – {run.label()} – PMT{run.sig} (threshold-independent)", fontweight="bold"); fig.tight_layout()
+    fig.suptitle(f"VT readout – {run.label()} – PMT{run.sig} (threshold-independent; detection {det:g} V, droplet FWHM "
+                 f"{fwhm_us[0]:.0f}–{fwhm_us[1]:.0f} µs)", fontweight="bold"); fig.tight_layout()
+    if flags:
+        fig.subplots_adjust(bottom=0.14 + 0.05 * len(flags)); _flags_footer(fig, flags, y0=0.01 + 0.04 * max(len(flags) - 1, 0))
     fig.savefig(run.dir / "vt_readout_checkpoint.png", dpi=120)
     if show:
         plt.show()
@@ -5048,8 +5068,11 @@ def run_vt_readout(run, bands=None, show: bool = False, **pulse_kw) -> dict:
         if r.n and r.mode_V == r.mode_V:
             reach = "n/a (threshold unknown)" if thr is None else f"{r.share_reaching_threshold:.0%}"
             md.append(f"| {r.label} | {r.n} | {r.median_V:.3f} | {r.p25_V:.3f}–{r.p75_V:.3f} | {r.cv_pct:.1f} | {r.fwhm_us:.0f} | {r.snr:.1f} | {reach} |")
-    md += ["", ("- Pulse types: " + ", ".join(f"{k} {v}" for k, v in p["type"].value_counts().items())) if len(p) else "- no pulses"]
+    md += ["", f"- Settings: detection {det:g} V above the local baseline, droplet FWHM {fwhm_us[0]:.0f}–{fwhm_us[1]:.0f} µs "
+               f"(change with params.vt_det_v / params.vt_fwhm_us)."]
+    md += [f"- **{l.upper()}:** {t}" for l, t in flags]
+    md += [("- Pulse types: " + ", ".join(f"{k} {v}" for k, v in p["type"].value_counts().items())) if len(p) else "- no pulses"]
     if tc["advice_V"] == tc["advice_V"]:
         md.append(f"- Threshold advice: <= {tc['advice_V']:.2f} V above the local baseline captures {tc['target']:.0%} of the main pulses.")
     (run.dir / "vt_readout_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    return dict(pulses=p, populations=pops, capture=tc, fig=fig)
+    return dict(pulses=p, populations=pops, capture=tc, fig=fig, flags=flags)
