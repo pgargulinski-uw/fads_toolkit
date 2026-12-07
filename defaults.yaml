@@ -1,0 +1,53 @@
+# Documented defaults (used when no run-specific information exists). fads_tools 0.1.0
+sampling_time_us: 5            # 200 kS/s
+filter: {type: lowpass, order: 2, cutoff_hz: 10000}   # compiled into FPGA
+pmt_roles: {pmt1: fluorescence, pmt2: scattering}
+mode: step                      # step | run
+
+# --- params block copied into each run's config.yaml ---
+params:
+  sampling_us: 5
+  detector_max_v: 10.0
+  saturation_margin_v: 0.01     # saturated: amp >= 10 V - threshold - margin
+  saturation_min_pile: 3        # min events at max(amp) to infer threshold from saturation
+  noise_cut_v: 0.05             # events with amp < this = noise
+  vt_event_level_v: 0.03        # VT pulse detection level above baseline
+  vt_snippet_ms: 100
+  vt_min_pulse_fwhm_us: 200     # VT pulses with FWHM >= this count as droplet-like
+  flag_max_noise_fraction: 0.3
+  flag_max_saturated_fraction: 0.05
+  flag_min_threshold_gap_v: 0.1
+  other_pmt_expected: false
+  # step 2a baseline (0.4.0) – all limits relative to the trace's own baseline (Paweł 2026-12-03)
+  baseline_window_ms: 50               # one baseline value per window (median of samples outside droplet pulses)
+  baseline_mask_margin: 0.5            # pulses cut out with this fraction of their length added on each side
+  baseline_min_coverage: 0.1
+  baseline_slow_window_s: 0.5          # running median: slow swings (>= 0.5 s) vs fast swings (< 0.5 s)
+  flag_max_baseline_trend_rel: 0.02    # straight-line change over the recording
+  flag_max_baseline_slow_rel: 0.04     # range of the slow curve (up-and-down shifts)
+  flag_max_baseline_fast_rel: 0.006    # SD of the fast part
+  flag_max_baseline_change_rel: 0.03   # VT before -> VT after; run baseline = mean of both
+  clog_dip_v: 0.3                      # possible clog: > clog_dip_fraction of samples this far below baseline
+  clog_dip_fraction: 0.01              #   (261201 run 03: 17 %; all other day 1/2 VTs 0 %)
+  clog_baseline_factor: 3.0            # or baseline > factor x median of runs analysed so far
+  baseline_wander_segments: 10         # step 2 column baseline_wander (kept for continuity, no flag)
+  baseline_wander_percentile: 20
+  window_param: fwhm            # fwhm | width – parameter for the single-droplet window
+  single_window_us: null        # [lo, hi]; null = suggested from histogram
+  window_bands: null            # mixtures: [{name, amp_v: [lo, hi], window_us: [lo, hi] or null}, ...]
+  window_mode: bands            # bands (single_window_us / window_bands) | ridge (amplitude-following window, pools; 0.4.0)
+  ridge_option: wide            # ridge: wide | narrow suggested factors (both shown on the checkpoint)
+  ridge_factors: null           # ridge: [lo, hi] factors on the typical width, set by hand; null = suggested
+  min_single_fraction: 0.5
+  kde_bandwidth_log10: 0.02
+  peak_min_fraction: 0.002
+  gate_tolerance: 0.15
+  manual_centers: {}            # {concentration: centre_V}
+  k_fixed: null
+  max_outside_fraction: 0.10
+  subpop_amp_ratio: 1.25        # longer-than-window events with |amp / single median| beyond this = subpop (else double)
+  min_n_per_population: 100
+  nonlinear_above_v: 5.0
+  positive_threshold: null      # e.g. 0.3 (V) on positive_col
+  positive_col: null            # e.g. amp2 / area2
+size_check: {max_file_mb: 10, max_analysis_mb: 100}

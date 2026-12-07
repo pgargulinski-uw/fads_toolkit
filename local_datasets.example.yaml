@@ -1,0 +1,18 @@
+# Template – copy to local_datasets.yaml (not uploaded) and fill in the real paths and folder names.
+# Tests and dev scripts refer to datasets only by alias (day1, day2, day3) through testdata.py.
+# Paths may be left out: data_root then comes from FADS_DATA_ROOT or <toolkit>/../FADS_data,
+# analysis_root from <toolkit>/../FADS_analysis.
+data_root: <path to FADS_data>
+analysis_root: <path to FADS_analysis>
+
+datasets:
+  day1:
+    data: <raw data folder of day 1>
+    analysis: <analysis folder of day 1>
+  day2:
+    data: <raw data folder of day 2>
+    analysis: <analysis folder of day 2>
+  day3:
+    data: <raw data folder of day 3>
+    raw_sub: <subfolder with the raw files, if any>
+    analysis: <analysis folder of day 3>

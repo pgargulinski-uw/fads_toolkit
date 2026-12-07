@@ -1,0 +1,14 @@
+# Local pointers to real data folders and paths – stay on this computer
+local_datasets.yaml
+
+# Python compiled cache (rebuilt automatically)
+__pycache__/
+*.pyc
+
+# Jupyter autosave
+.ipynb_checkpoints/
+
+# OS / editor clutter
+Thumbs.db
+desktop.ini
+.vscode/
