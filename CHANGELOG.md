@@ -1,5 +1,14 @@
 # Changelog — fads_toolkit
 
+## 0.4.0.dev14 — 2026-12-07 (backlog item 13 – concentration-0 populations in step 4)
+- **Step 4 handles concentration 0** (e.g. a positive control without scatterer; previously k = centre / 0 = ∞ and the centre came from the wrong peak – day 4 SADS 05 took a single 3.7 V event, SADS 06 lost the C− population):
+  - k is fitted and peaks matched on the concentrations > 0 only (unchanged method);
+  - new `blank_center(amp, ref_v, bw, min_frac, max_ratio)`: concentration-0 centre = strongest KDE peak of the singles below the dimmest other centre ÷ `blank_max_ratio` (new param, default 3; KDE on that subset, so a small dim population is not lost next to a bright one), or of all singles when it is the only population;
+  - `manual_centers` still override (also for concentration 0); the dim search uses the reviewed (manual) centres of the other populations;
+  - `calibration.csv` for runs with concentration 0: model_V and deviation_pct n/a (were 0 / ∞), k n/a when concentration 0 is the only population (was ∞); new columns `center_auto_V` (automatic centre, also when overridden) and `center_rule`; step 4 info flag with the centre, the rule and how to adjust it; the peak used is no longer listed as 'unassigned'. Title / summary show "k = n/a (concentration 0 only)".
+- Runs without concentration 0 take the old code path – nothing changes for them.
+- Verified (`test_040_zeroconc.py`, scratch copies of day 4 SADS 04–08, lens 04–05): as accepted (manual centres kept) centres, gated / nearest counts, outside %, gate composition and population labels identical for all 7 runs; k / model / deviation identical for the 4 runs without concentration 0. Automatic (manual centres removed): SADS 05 0.0609 V (manual 0.061), SADS 06 0.0683 V (0.0685) + 3.549 V (3.549), lens 05 0.7408 V (0.741) – all within 0.4 %, gated counts identical (202; 38 + 2789; 85). Manual override used and automatic value reported. Note: SADS 06 k is now 7.09 V/(mg/mL) from C− alone (accepted table: 2.37, distorted by the concentration-0 fit; deviation of C− 200 % → 0.2 %). All earlier tests: output identical except the version line.
+
 ## 0.4.0.dev13 — 2026-12-07 (git + anonymized for GitHub)
 - Toolkit under git (private GitHub repository). **No calculation changed**: `fads_tools.py` differs from dev12 only in the version and three comments (grant name removed).
 - Real data folder names and local paths moved out of the code: tests and `dev/` scripts refer to datasets by alias (`day1`, `day2`, `day3`) through the new `testdata.py`, which reads **`local_datasets.yaml`** (stays on this computer, in `.gitignore`; template `local_datasets.example.yaml`). Partner name, grant name, personal paths and a colleague's initials removed from code and docs.

@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev13"
+__version__ = "0.4.0.dev14"
 __date__ = "2026-12-07"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -1348,6 +1348,25 @@ def identify_populations(amp, conc, k=None, bw=0.02, min_frac=0.002, lam=0.10, m
     return dict(k=k, peaks=pv, weights=w, match=match, grid=grid, kde=kde)
 
 
+def _k_text(k, unit, digits):
+    """k for titles / summaries: 'n/a' when there is no k (only concentration-0 populations)."""
+    return f"{k:.{digits}g} V/{unit}" if k == k else "n/a (concentration 0 only)"
+
+
+def blank_center(amp, ref_v=None, bw=0.02, min_frac=0.002, max_ratio=3.0):
+    """Centre of a concentration-0 population (not on the k·c line; backlog item 13, 0.4.0.dev14).
+    Strongest KDE peak among the singles dimmer than ref_v / max_ratio (ref_v = dimmest centre of the other
+    populations; the KDE runs on that dim subset only, so a small dim population is not lost next to a bright one),
+    or among all singles when ref_v is None (concentration 0 is the only population).
+    Returns (centre_V or nan, upper limit of the search in V or nan)."""
+    lim = ref_v / max_ratio if ref_v is not None and ref_v == ref_v else np.nan
+    sub = amp if lim != lim else amp[amp < lim]
+    if len(sub) < 3:
+        return np.nan, lim
+    pv, w, _, _ = kde_peaks(sub, bw, min_frac)
+    return (float(pv[np.argmax(w)]) if len(pv) else np.nan), lim
+
+
 def gate(amp, centers, n_conc, tol=0.15):
     cent = np.array([centers.get(q, np.nan) for q in range(n_conc)])
     d = np.abs(np.log(amp[:, None]) - np.log(cent[None, :]))
@@ -1364,10 +1383,31 @@ def run_step4(run: Run, show=True) -> dict:
     unit = run.cfg["populations"].get("unit", "")
     s = d[d["class"] == "single"].copy()
     amp = s[f"amp{sig}"].to_numpy()
-    info = identify_populations(amp, conc, k=p.get("k_fixed"), bw=p["kde_bandwidth_log10"], min_frac=p["peak_min_fraction"])
-    centers = {q: info["peaks"][i] for q, i in info["match"].items()}
+    zero = conc == 0                                  # concentration-0 populations: not on the k·c line (item 13)
+    blank_info = {}
+    if not zero.any():
+        info = identify_populations(amp, conc, k=p.get("k_fixed"), bw=p["kde_bandwidth_log10"], min_frac=p["peak_min_fraction"])
+        centers = {q: info["peaks"][i] for q, i in info["match"].items()}
+    else:
+        ipos = np.flatnonzero(~zero)
+        if len(ipos):                                 # k fitted and peaks matched on the concentrations > 0 only
+            info = identify_populations(amp, conc[ipos], k=p.get("k_fixed"), bw=p["kde_bandwidth_log10"], min_frac=p["peak_min_fraction"])
+            info["match"] = {int(ipos[q]): i for q, i in info["match"].items()}
+        else:                                         # only concentration 0: no k
+            pv_, w_, grid_, kde_ = kde_peaks(amp, p["kde_bandwidth_log10"], p["peak_min_fraction"])
+            info = dict(k=np.nan, peaks=pv_, weights=w_, match={}, grid=grid_, kde=kde_)
+        centers = {q: info["peaks"][i] for q, i in info["match"].items()}
+    auto_centers = dict(centers)
     for c_, v in (p.get("manual_centers") or {}).items():
         centers[list(conc).index(float(c_))] = float(v)
+    if zero.any():                                    # after manual centres: the dim search uses the reviewed centres
+        ratio = float(p.get("blank_max_ratio", 3.0))
+        others = [v for q, v in centers.items() if not zero[q] and v == v]
+        for q in np.flatnonzero(zero):
+            cen, lim = blank_center(amp, min(others) if others else None, p["kde_bandwidth_log10"], p["peak_min_fraction"], ratio)
+            auto_centers[q] = cen; blank_info[q] = dict(limit=lim, ratio=ratio)
+            if q not in centers and cen == cen:
+                centers[q] = cen
     lab = gate(amp, centers, len(conc), p["gate_tolerance"])
     s["population"] = lab
     s["concentration"] = np.where(lab >= 0, conc[np.clip(lab, 0, None)], np.nan)
@@ -1381,17 +1421,34 @@ def run_step4(run: Run, show=True) -> dict:
     else:
         nearest = np.full(len(amp), -1)
     rows = []
+    manual_keys = [float(c_) for c_ in (p.get("manual_centers") or {}).keys()]
     for q, c_ in enumerate(conc):
         n_ = int((lab == q).sum()); cen = centers.get(q, np.nan); nn = int((nearest == q).sum())
-        rows.append(dict(run_id=run.run_id, concentration=c_, unit=unit, k_V_per_unit=info["k"], model_V=info["k"] * c_,
-                         center_V=cen, deviation_pct=(cen / (info["k"] * c_) - 1) * 100 if cen == cen else np.nan, n=n_,
+        on_line = c_ != 0                             # concentration 0: no model value, no deviation (was ∞)
+        rows.append(dict(run_id=run.run_id, concentration=c_, unit=unit, k_V_per_unit=info["k"], model_V=info["k"] * c_ if on_line else np.nan,
+                         center_V=cen, deviation_pct=(cen / (info["k"] * c_) - 1) * 100 if cen == cen and on_line else np.nan, n=n_,
                          n_nearest=nn, outside_pct=round((nn - n_) / nn * 100, 1) if nn else np.nan,
                          manual=str(c_) in map(str, (p.get("manual_centers") or {}).keys())))
+        if zero.any():                                # extra columns only for runs with a concentration-0 population
+            rows[-1].update(center_auto_V=auto_centers.get(q, np.nan),
+                            center_rule="manual (params.manual_centers)" if float(c_) in manual_keys else
+                            ("k·c match" if on_line else "concentration 0: strongest dim KDE peak"))
     cal = pd.DataFrame(rows); cal.to_csv(run.table("calibration.csv"), index=False)
     out_frac = float((lab < 0).mean()) if len(lab) else np.nan
     used = set(info["match"].values())
-    extra = [(round(float(info["peaks"][i]), 3), round(float(info["weights"][i]) * 100, 1)) for i in range(len(info["peaks"])) if i not in used]
+    for q in blank_info:                              # the KDE peak taken as a concentration-0 centre is not 'unassigned'
+        used |= {i for i, v in enumerate(info["peaks"]) if q in centers and abs(np.log(v / centers[q])) < 0.01}
+    extra =[(round(float(info["peaks"][i]), 3), round(float(info["weights"][i]) * 100, 1)) for i in range(len(info["peaks"])) if i not in used]
     flags = run.threshold_flags()
+    for q, b in blank_info.items():
+        where = (f"singles below {b['limit']:.3g} V (dimmest other centre ÷ {b['ratio']:g})" if b["limit"] == b["limit"] else "all singles")
+        auto = auto_centers.get(q, np.nan)
+        if float(conc[q]) in manual_keys:
+            flags.append(("info", f"concentration 0: manual centre {centers[q]:.4g} V used (automatic: "
+                                  f"{'none' if auto != auto else f'{auto:.4g} V'}, strongest KDE peak of {where})"))
+        elif auto == auto:
+            flags.append(("info", f"concentration 0: centre {auto:.4g} V = strongest KDE peak of {where} – check it; adjust with "
+                                  f"params.manual_centers {{0.0: <V>}} or params.blank_max_ratio"))
     if cal["center_V"].isna().any():
         flags.append(("warning", "missing population(s): " + ", ".join(f"{c:g}" for c in cal.loc[cal['center_V'].isna(), 'concentration'])))
     if extra:
@@ -1448,7 +1505,7 @@ def run_step4(run: Run, show=True) -> dict:
             ax.set_yscale("log")
         _marks(ax); ax.set_ylabel("singles"); ax.legend(fontsize=8, loc="upper left")
         ax.set_title(("A. singles only" if row == 0 else "A. singles only – log y") +
-                     (f";  k = {info['k']:.3g} V/{unit};  outside gates {out_frac*100:.1f} %" if row == 0 else ""), loc="left")
+                     (f";  k = {_k_text(info['k'], unit, 3)};  outside gates {out_frac*100:.1f} %" if row == 0 else ""), loc="left")
     ax = fig.add_subplot(gs[2, 0])
     n_off = int((la_all < lo_x).sum())
     ax.hist([la_all[(d["class"] == k).to_numpy()] for k in CLASS_ORDER], bins=bins, stacked=True,
@@ -1487,9 +1544,10 @@ def run_step4(run: Run, show=True) -> dict:
     fig.subplots_adjust(bottom=0.06 + 0.022 * len(flags), top=0.93, left=0.05, right=0.98)
     _flags_footer(fig, flags, y0=0.015 + 0.022 * max(len(flags) - 1, 0))
     fig.savefig(run.dir / "step4_checkpoint.png", dpi=110, bbox_inches="tight")
-    write_step_summary(run, 4, "Populations", dict(k=f"{info['k']:.4g} V/{unit}", outside_pct=round(out_frac * 100, 1),
+    write_step_summary(run, 4, "Populations", dict(k=_k_text(info['k'], unit, 4), outside_pct=round(out_frac * 100, 1),
                                                    **{f"center_{c:g}": round(v, 3) for c, v in zip(conc, cal["center_V"])}), flags,
-                       params={k: p.get(k) for k in ["kde_bandwidth_log10", "peak_min_fraction", "gate_tolerance", "manual_centers", "k_fixed"]})
+                       params={k: p.get(k) for k in ["kde_bandwidth_log10", "peak_min_fraction", "gate_tolerance", "manual_centers", "k_fixed"]
+                               + (["blank_max_ratio"] if zero.any() else [])})
     plt.show() if show else plt.close(fig)
     return dict(clean=d, calibration=cal, info=info, flags=flags, gate_composition=comp)
 

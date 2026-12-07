@@ -16,3 +16,11 @@ datasets:
     data: <raw data folder of day 3>
     raw_sub: <subfolder with the raw files, if any>
     analysis: <analysis folder of day 3>
+  day4_sads:
+    data: <raw data folder of day 4>
+    raw_sub: <SADS chip subfolder>
+    analysis: <analysis folder of day 4>/SADS
+  day4_lens:
+    data: <raw data folder of day 4>
+    raw_sub: <lens chip subfolder>
+    analysis: <analysis folder of day 4>/lens

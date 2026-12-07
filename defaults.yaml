@@ -42,8 +42,9 @@ params:
   kde_bandwidth_log10: 0.02
   peak_min_fraction: 0.002
   gate_tolerance: 0.15
-  manual_centers: {}            # {concentration: centre_V}
+  manual_centers: {}            # {concentration: centre_V} – overrides any automatic centre, incl. concentration 0
   k_fixed: null
+  blank_max_ratio: 3            # concentration-0 population (not on k·c): strongest KDE peak of singles below dimmest other centre / this
   max_outside_fraction: 0.10
   subpop_amp_ratio: 1.25        # longer-than-window events with |amp / single median| beyond this = subpop (else double)
   min_n_per_population: 100
