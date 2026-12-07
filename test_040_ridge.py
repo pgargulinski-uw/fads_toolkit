@@ -51,7 +51,9 @@ for alias, rid in RUNS:
     src = td.analysis(alias) / "runs" / f"run_{rid}"
     dst = S / exp / "runs" / f"run_{rid}"
     dst.mkdir(parents=True)
-    shutil.copy(src / "config.yaml", dst / "config.yaml")
+    cfg = yaml.safe_load(open(src / "config.yaml", encoding="utf-8"))
+    cfg["params"]["window_suggest"] = "nearest_min"   # accepted with the rule before 0.4.0.dev18 (suggested_* columns, day 2 01 window)
+    yaml.safe_dump(cfg, open(dst / "config.yaml", "w", encoding="utf-8"), allow_unicode=True, sort_keys=False)
     for sub in ["tables", "cache"]:
         if (src / sub).exists():
             shutil.copytree(src / sub, dst / sub)

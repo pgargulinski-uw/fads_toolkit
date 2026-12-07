@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev17"
+__version__ = "0.4.0.dev18"
 __date__ = "2026-12-07"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -949,19 +949,53 @@ def plot_step2a_checkpoint(run: Run, rows: list, series: dict, r: dict, flags, o
 # =============================================================================
 #  Step 3 – Cleaning (single-droplet window)
 # =============================================================================
-def suggest_window(values, bw=0.03, lo_factor=0.55, hi_factor=1.6):
-    """Suggest a single-droplet window on log10(width or FWHM): main KDE mode, bounds at the nearest
-    KDE minima on each side, limited to [mode*lo_factor, mode*hi_factor]."""
+WINDOW_SUGGEST = dict(bw_dex=0.04, floor_us=200.0, tail=0.20, valley=0.30, prominence=0.05)
+
+
+def suggest_window(values, bw=0.03, lo_factor=0.55, hi_factor=1.6, method: str = "peak", floor_us: float | None = None,
+                   info: dict | None = None):
+    """Suggest a single-droplet window on log10(width or FWHM), limited to [mode*lo_factor, mode*hi_factor].
+
+    *method* 'peak' (default since 0.4.0.dev18, backlog item 12): KDE with a fixed bandwidth of 0.04 dex; the droplet
+    peak is the highest KDE peak at or above *floor_us* (default 200 µs, ``params.min_droplet_fwhm_us``) – short
+    events below it are not droplets even when they outnumber them (day 4 SADS 05); from the peak outwards to where
+    the KDE falls below 20 % of the peak or reaches a valley below 30 % of it.
+    *method* 'nearest_min' (before 0.4.0.dev18): highest KDE peak (bandwidth *bw* × SD of the data), bounds at the
+    nearest KDE minima – a ripple inside the cluster could cut it (day 4 SADS 04), short events could win.
+    *info* (dict, optional) receives ``short_peak_us`` / ``short_frac`` when the highest peak lay below the floor.
+    Returns (lo, hi, mode)."""
     v = np.log10(np.asarray(values, float)[np.asarray(values) > 0])
-    grid = np.linspace(v.min() - 0.1, v.max() + 0.1, 2000)
-    k = gaussian_kde(v, bw_method=bw)(grid)
-    m = int(np.argmax(k)); mode = 10 ** grid[m]
-    mins, _ = find_peaks(-k)
-    lo_c = [10 ** grid[i] for i in mins if i < m]
-    hi_c = [10 ** grid[i] for i in mins if i > m]
-    lo = max(lo_c[-1] if lo_c else 0, mode * lo_factor)
-    hi = min(hi_c[0] if hi_c else np.inf, mode * hi_factor)
-    return round(lo, -1), round(hi, -1), mode
+    if method == "nearest_min":
+        grid = np.linspace(v.min() - 0.1, v.max() + 0.1, 2000)
+        k = gaussian_kde(v, bw_method=bw)(grid)
+        m = int(np.argmax(k)); mode = 10 ** grid[m]
+        mins, _ = find_peaks(-k)
+        lo_c = [10 ** grid[i] for i in mins if i < m]
+        hi_c = [10 ** grid[i] for i in mins if i > m]
+        lo = max(lo_c[-1] if lo_c else 0, mode * lo_factor)
+        hi = min(hi_c[0] if hi_c else np.inf, mode * hi_factor)
+        return round(lo, -1), round(hi, -1), mode
+    if method != "peak":
+        raise ValueError(f"window_suggest must be 'peak' or 'nearest_min', not {method!r}")
+    S = WINDOW_SUGGEST; floor = S["floor_us"] if floor_us is None else float(floor_us)
+    g = np.linspace(v.min() - 0.2, v.max() + 0.2, 3000)
+    k = gaussian_kde(v, bw_method=S["bw_dex"] / v.std())(g) if v.std() > 0 else np.exp(-0.5 * ((g - v[0]) / S["bw_dex"]) ** 2)
+    pk, _ = find_peaks(k, prominence=S["prominence"] * k.max())
+    pk = list(pk) or [int(np.argmax(k))]
+    cand = [i for i in pk if 10 ** g[i] >= floor] or pk
+    m = max(cand, key=lambda i: k[i]); top = max(pk, key=lambda i: k[i])
+    if info is not None and top != m:
+        info.update(short_peak_us=float(10 ** g[top]), short_frac=float(np.mean(v < np.log10(floor))))
+    p = k[m]; mode = 10 ** g[m]
+
+    def walk(step):
+        i = m
+        while 0 < i < len(g) - 1:
+            i += step
+            if k[i] < S["tail"] * p or (k[i] < S["valley"] * p and k[i] <= k[i - 1] and k[i] <= k[i + 1]):
+                break
+        return 10 ** g[i]
+    return round(max(walk(-1), mode * lo_factor), -1), round(min(walk(1), mode * hi_factor), -1), mode
 
 
 def classify_events(df, sig, window, by, noise_cut, sat_level):
@@ -1113,10 +1147,12 @@ def run_step3(run: Run, show=True) -> dict:
     rows, bands = [], _bands(p)
     for b in bands:
         m = (a >= max(b["amp_v"][0], p["noise_cut_v"])) & (a < b["amp_v"][1])
+        info = {}
         if m.sum() < 20:
             lo = hi = mode = np.nan
         else:
-            lo, hi, mode = suggest_window(w[m])
+            lo, hi, mode = suggest_window(w[m], method=p.get("window_suggest", "peak"), floor_us=p.get("min_droplet_fwhm_us"), info=info)
+        b["short"] = info
         win = tuple(b["window_us"]) if b["window_us"] else (lo, hi)
         cls[m] = np.select([w[m] < win[0], w[m] > win[1]], ["satellite", "double"], "single")
         sm = m & (cls == "single")
@@ -1151,6 +1187,11 @@ def run_step3(run: Run, show=True) -> dict:
     unb = int(((a >= p["noise_cut_v"]) & (band_col == "")).sum())
     if unb:
         flags.append(("warning", f"{unb} events outside all amplitude bands (classed noise)"))
+    for b in bands:                                   # 0.4.0.dev18: short events outnumbering the droplets
+        if b.get("short") and not b["window_us"]:
+            flags.append(("info", f"{'band ' + b['name'] + ': ' if len(bands) > 1 else ''}highest {by} peak at {b['short']['short_peak_us']:.0f} µs "
+                                  f"({b['short']['short_frac']*100:.0f} % of events below {p.get('min_droplet_fwhm_us') or WINDOW_SUGGEST['floor_us']:g} µs) "
+                                  f"not taken as droplets; window from the peak at {b['mode']:.0f} µs – check it (params.min_droplet_fwhm_us)"))
     if prev is not None and len(prev) and len(bands) == 1 and "param" in prev:
         same = prev[prev["param"] == f"{by}{sig}"]
         if len(same):
@@ -1201,7 +1242,8 @@ def run_step3(run: Run, show=True) -> dict:
     write_step_summary(run, 3, "Cleaning", nums, flags,
                        params=dict(window_param=by, single_window_us=p.get("single_window_us"),
                                    window_bands=[{k: b[k] for k in ("name", "amp_v", "window_us")} for b in bands] if len(bands) > 1 else None,
-                                   noise_cut_v=p["noise_cut_v"]))
+                                   noise_cut_v=p["noise_cut_v"], window_suggest=p.get("window_suggest", "peak"),
+                                   min_droplet_fwhm_us=p.get("min_droplet_fwhm_us")))
     plt.show() if show else plt.close(fig)
     return dict(clean=d, window=bands[0]["win"] if len(bands) == 1 else [b["win"] for b in bands], counts=cnt, flags=flags, bands=rows)
 
@@ -1839,7 +1881,7 @@ def compare_windows(df: pd.DataFrame, sig: int, threshold: float, p: dict,
             if m.sum() < 20:
                 lo_w, hi_w, mode = np.nan, np.nan, np.nan
             else:
-                lo_w, hi_w, mode = suggest_window(w[m])
+                lo_w, hi_w, mode = suggest_window(w[m], method=p_.get("window_suggest", "peak"), floor_us=p_.get("min_droplet_fwhm_us"))
             win = tuple(b["window_us"]) if b.get("window_us") else (lo_w, hi_w)
             b["_win"] = win; b["_mode"] = mode; b["_mask"] = m
             if win[0] != win[0]:          # nan → no window, leave as noise

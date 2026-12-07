@@ -36,6 +36,8 @@ params:
   baseline_wander_percentile: 20
   window_param: fwhm            # fwhm | width – parameter for the single-droplet window
   single_window_us: null        # [lo, hi]; null = suggested from histogram
+  window_suggest: peak          # suggestion rule: peak (0.4.0.dev18: highest KDE peak >= min_droplet_fwhm_us, to 20 % of it) | nearest_min (before)
+  min_droplet_fwhm_us: 200      # peak rule: shorter events are never taken as the droplet peak
   window_bands: null            # mixtures: [{name, amp_v: [lo, hi], window_us: [lo, hi] or null}, ...]
   window_mode: bands            # bands (single_window_us / window_bands) | ridge (amplitude-following window, pools; 0.4.0)
   ridge_option: wide            # ridge: wide | narrow suggested factors (both shown on the checkpoint)
