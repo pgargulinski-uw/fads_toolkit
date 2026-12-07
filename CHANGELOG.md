@@ -1,5 +1,9 @@
 # Changelog — fads_toolkit
 
+## 0.4.0.dev17 — 2026-12-07 (backlog item 17 – data root in chip-subfolder analyses)
+- `find_data_root`: after `FADS_DATA_ROOT` and `~/.fads_local.yaml`, the **nearest `local_config.yaml` in the analysis folder or any folder above it** (was only the folder directly above the experiment). Chip-subfolder analyses (`<FADS_analysis>/<experiment>/SADS/runs/run_XX`) looked in `<experiment>/` and failed without `FADS_DATA_ROOT`. Affects `Run()` and `file_timing_table(experiment_dir)`; flat analyses resolve as before.
+- Verified (`test_040_dataroot.py`): without `FADS_DATA_ROOT`, `Run()` on day 1 and day 4 SADS / lens run 04 and `file_timing_table` on both day 4 chip analyses find FADS_data (they failed on 0.4.0.dev16); lookup order on a scratch tree (env first, nearest config wins, none → FileNotFoundError). Earlier tests unchanged except the version line.
+
 ## 0.4.0.dev16 — 2026-12-07 (backlog item 15 – intake file names, laser off with droplets)
 - `parse_file_name`: **every concentration in a name** is read (was the first only): 'PET 05mgml PET0 mgml' / 'PET 05mgml PET 0mgml' → (0.5, 0). The day 4 'PET0 mgml' miss was this, not the space. Earlier forms ('1+01mgml', '01mgml', '0.6mgml') unchanged.
 - `parse_file_name`: **day 4 flow notation** – 'droplets30' / 'droplets 30' / 'droplets15+15' = sample flow(s) (`name_flow`, used when there is no '…ulh'), 'oil600' = oil flow (new `name_oil_flow`), both µL/h. Before, day 4 names carried no flow, so the step 1 flow checks (names vs each other, vs runs.csv `flow_sample1/2`, vs the description) were silently skipped; `name_oil_flow` is checked across the files of a run and is a new column of `file_timing.csv`.

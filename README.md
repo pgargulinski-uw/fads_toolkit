@@ -1,8 +1,8 @@
 # fads_toolkit — shared analysis tools
 
-- `fads_tools.py` — shared functions (loading, QC, cleaning, populations, readouts, plots, step 6 comparison, summary figures, report). Version 0.4.0.dev16 (2026-12-07).
+- `fads_tools.py` — shared functions (loading, QC, cleaning, populations, readouts, plots, step 6 comparison, summary figures, report). Version 0.4.0.dev17 (2026-12-07).
 - `test_030.py`, `test_030_figs.py` — verification of the step 6 functions against the 261130 tables and checkpoint figures.
-- `test_040_baseline.py`, `test_040_step2.py`, `test_040_regress.py`, `test_040_readouts.py`, `test_040_wiring.py`, `test_040_composition.py`, `test_040_timing.py`, `test_040_ridge.py`, `test_040_zeroconc.py`, `test_040_vtdefaults.py`, `test_040_intakenames.py` — step 2a metrics on all VTs, two-VT / reference-trace cases, step 2a + 2 regression against 0.3.2, standard readouts against the 261201 day-1-vs-day-2 tables, steps 5 / 6C with the readouts.
+- `test_040_baseline.py`, `test_040_step2.py`, `test_040_regress.py`, `test_040_readouts.py`, `test_040_wiring.py`, `test_040_composition.py`, `test_040_timing.py`, `test_040_ridge.py`, `test_040_zeroconc.py`, `test_040_vtdefaults.py`, `test_040_intakenames.py`, `test_040_dataroot.py` — step 2a metrics on all VTs, two-VT / reference-trace cases, step 2a + 2 regression against 0.3.2, standard readouts against the 261201 day-1-vs-day-2 tables, steps 5 / 6C with the readouts.
 - `testdata.py` + `local_datasets.yaml` — where the tests find their data (see *Test datasets* below).
 - `templates/` — notebook templates: intake, per-run (steps 2a–5), comparison.
 - `dev/` — development material (e.g. `baseline_within_recording_explained.png`: what the step 2a measures mean).
@@ -32,7 +32,7 @@ f.create_run_folder(r'...\FADS_analysis\<experiment>', '01a', r'...\fads_toolkit
                     populations={'expected': [0.1], 'unit': 'mg/mL'})
 ```
 Then open `runs/run_01a/run_01a.ipynb` (VS Code, working directory = that folder), set `RUN_UNTIL` (`'2a'`, 2, 3, 4, 5) and run. Per-run steps: **2a baseline** → 2 QC → 3 cleaning → 4 populations → 5 readouts.
-`data_root` is read from `FADS_DATA_ROOT`, `~/.fads_local.yaml` or `FADS_analysis/local_config.yaml` (`data_root: <path to FADS_data>`).
+`data_root` is read from `FADS_DATA_ROOT`, `~/.fads_local.yaml` or the nearest `local_config.yaml` in the analysis folder or any folder above it, normally `FADS_analysis/local_config.yaml` (`data_root: <path to FADS_data>`); chip-subfolder analyses (`<experiment>/SADS`) find it too since 0.4.0.dev17.
 
 ## Step 2a – baseline (0.4.0)
 First per-run step. For each VT (VT before/after) and the optional session references, the baseline every 50 ms (droplet pulses cut out) is split into **trend** (straight line over the recording), **slow swing** (up-and-down ≥ 0.5 s) and **fast swing** (< 0.5 s); warnings above 2 % / 4 % / 0.6 % of the baseline, before→after change > 3 %, possible clog. Explanation with all VTs of days 1–3: `dev/baseline_within_recording_explained.png`.
@@ -109,4 +109,4 @@ Verification: each port must reproduce the 261201 tables to the decimal (as `tes
 14. ✅ (0.4.0.dev15, `vt_det_v` / `vt_fwhm_us`) **`run_vt_readout` defaults:** detection 0.08 V misses dim populations (~0.07 V; 0.03 V validated on the no-droplets trace); the 400–2400 µs FWHM filter drops long flat pulses (lens chip).
 15. ✅ (0.4.0.dev16, `laser_off_droplets`) **Intake file names:** without runs.csv, `no laser` in a file name is not recognised (reported "no laser-off trace"); no role for a "laser off, droplets flowing" reference; the name parser misses `PET0 mgml` (space before the unit). Also added: day 4 flow notation `droplets30` / `droplets15+15` (sample) and `oil600` (oil), µL/h, now checked in step 1.
 16. **Per-chip run logs at intake:** the description parser reads only the first run-log table; a session on two chips needs one run log per chip (goes with item 8).
-17. **`find_data_root` in chip-subfolder analyses** misses `local_config.yaml` one level deeper (currently needs `FADS_DATA_ROOT`).
+17. ✅ (0.4.0.dev17) **`find_data_root` in chip-subfolder analyses** misses `local_config.yaml` one level deeper (currently needs `FADS_DATA_ROOT`).

@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev16"
+__version__ = "0.4.0.dev17"
 __date__ = "2026-12-07"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -67,16 +67,20 @@ def _write_yaml(obj, path):
 
 
 def find_data_root(analysis_root: Path | None = None) -> Path:
-    """Location of FADS_data. Order: env FADS_DATA_ROOT, ~/.fads_local.yaml, <FADS_analysis>/local_config.yaml."""
+    """Location of FADS_data. Order: env FADS_DATA_ROOT, ~/.fads_local.yaml, then the nearest local_config.yaml
+    in *analysis_root* or any folder above it (0.4.0.dev17: chip-subfolder analyses such as
+    <FADS_analysis>/<experiment>/SADS sit one level deeper and found no local_config.yaml before)."""
     if os.environ.get("FADS_DATA_ROOT"):
         return Path(os.environ["FADS_DATA_ROOT"])
     cands = [Path.home() / ".fads_local.yaml"]
     if analysis_root is not None:
-        cands.append(Path(analysis_root) / "local_config.yaml")
+        start = Path(analysis_root).resolve()
+        cands += [d / "local_config.yaml" for d in [start, *start.parents]]
     for c in cands:
         if c.exists():
             return Path(_read_yaml(c)["data_root"])
-    raise FileNotFoundError("data_root not set: set FADS_DATA_ROOT or create local_config.yaml with 'data_root: <path to FADS_data>'")
+    raise FileNotFoundError("data_root not set: set FADS_DATA_ROOT or create local_config.yaml with 'data_root: <path to FADS_data>' "
+                            "in FADS_analysis (or any folder above the analysis)")
 
 
 def load_defaults(path) -> dict:
