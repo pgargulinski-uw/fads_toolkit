@@ -94,7 +94,7 @@ out = f.run_vt_area_comparison(EXP, {'C−': '04', 'C+': '05', 'Enzyme 1': '07',
 ```
 → `06_comparison/tables/vt_area_readouts.csv` (area / amplitude vs C− under rule C), `vt_area_classes_rule_C.csv`, `step6_vt_area_checkpoint.png`. One chip and one gain per call. Example: `test_040_vtarea.py`.
 
-## Backlog (agreed with Paweł, 2026-12-02 – from 261201 day 2)
+## Backlog (agreed with Paweł, 2026-12-02 – from 261201 day 2) – **all items (1–17) done, released as 0.4.0 on 2026-12-08**
 Planned as **0.4.0, before the 261202 (day 3) analysis** – items 1–3 first. **Items 1–3 done in 0.4.0.dev1 (2026-12-03); baseline checks moved into the new step 2a in 0.4.0.dev2** (+ within-recording trend / slow / fast swings), see CHANGELOG.
 1. ✅ **Two VTs per run** (VT → droplets → VT from day 3 on): `vt_file_after` in `runs.csv`; step 2 reports both baselines and the change between them. Test case: 261201 06a/06b.
 2. ✅ **Laser-off trace** (+ flow-without-droplets trace, each optional) (optional, per session): step 2 reports optical background = baseline − dark offset.

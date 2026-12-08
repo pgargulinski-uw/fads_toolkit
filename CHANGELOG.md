@@ -1,5 +1,15 @@
 # Changelog — fads_toolkit
 
+## 0.4.0 — 2026-12-08 (release: the whole backlog, items 1–17)
+Code identical to 0.4.0.dev21; this entry summarises the 0.4.0 series (details in the dev entries below).
+- **Intake (step 1):** file timing check at save time (`run_intake_timing`, works without runs.csv), written experiment description with run log(s) checked against the files (one run log per chip), document dates, chip recorded and cross-checked, intake file-name parser (concentrations, flows, 'no laser', references).
+- **Step 2a – baseline:** two VTs per run (VT → droplets → VT), trend / slow / fast swings, laser-off / no-droplets / laser-off-with-droplets references, clog = raised baseline AND droplets as dips.
+- **Steps 3–4:** amplitude-following single-droplet window for pools (`window_mode: ridge`), peak-based window suggestion (`window_suggest: peak`), concentration-0 populations (`blank_max_ratio`).
+- **Readouts (steps 5–6):** drift within recordings, SNR, noise in the raw-max amplitude, background and signal-to-background (step 5, 6C); pool composition gated vs nearest; Fig. 1 design + file timing.
+- **Threshold-free VT readouts:** VT-pulse readout (`run_vt_readout`) and VT area + length rule C (`run_vt_area`, `run_vt_area_comparison`).
+- **Infrastructure:** git + private GitHub repo (anonymized; datasets by alias), `find_data_root` searches upward, chip in run titles / summaries / report headers.
+- Verified: 19 test scripts; every port reproduces the earlier analyses' tables to the decimal.
+
 ## 0.4.0.dev21 — 2026-12-08 (backlog item 11 – VT-area readout + length rule C)
 - **VT-area readout as toolkit functions** (port of the 261203 day-4 scripts; Paweł: VT area = main readout for spiky / partly digested droplets): `vt_area_pulses` – pulses on the 50 µs-smoothed trace above the 40 ms local baseline + 0.03 V (≥ 200 µs), extent extended to base + 0.01 V; per pulse amplitude (raw / smoothed), length `dur_ext_us`, FWHM, **area = Σ(raw − local base) × 5 µs over the extent** (threshold-free), fill = area / (amplitude × length), raw / smoothed peak. `vt_area_run_pulses` (VT before + after of a run), `droplet_pulses` (length ≥ 1000 µs, optional amplitude range per sample).
 - **Length rule C** (`length_rule_c`, Paweł 2026-12-04): remove only droplets longer than the C− p95 length (merged), keep shorter ones (digested droplets can be short / spiky); applied to the C− reference too.
