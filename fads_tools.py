@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev19"
+__version__ = "0.4.0.dev20"
 __date__ = "2026-12-08"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -716,10 +716,22 @@ def analyse_baseline(x, p: dict, sampling_us: float = 5.0):
 
 def baseline_flags(rows: list, r: dict, prev_median: float, p: dict) -> list[tuple[str, str]]:
     """Step 2a flags. VT traces → warning; reference traces (laser off, flow without droplets) → info.
-    Trend / slow swing / fast swing relative to the trace's baseline; before → after change; possible clog
-    (dip fraction, or baseline > clog_baseline_factor × median of runs analysed so far)."""
+    Trend / slow swing / fast swing relative to the trace's baseline; before → after change.
+    Clog (0.4.0.dev19, backlog item 9) = the 261201 run 03 signature: baseline > clog_baseline_factor × the
+    reference level (median of runs analysed so far; else the flow-without-droplets level) **and** > clog_dip_fraction
+    of samples > clog_dip_v below baseline (droplets seen as dips) → warning 'possible clog'. Dips alone → info
+    (dense / dim droplets not cut out as pulses raise the between-pulse baseline – 261202 run 03, no clog observed);
+    raised baseline alone → warning 'raised baseline' (not the clog signature)."""
     f = []
     lim = {k: _bp(p, f"flag_max_baseline_{k}_rel") for k in ["trend", "slow", "fast", "change"]}
+    fac, dip_v, dip_f = _bp(p, "clog_baseline_factor"), _bp(p, "clog_dip_v"), _bp(p, "clog_dip_fraction")
+    nd = [w["baseline_V"] for w in rows if w["role"] == "flow, no droplets"]
+    if prev_median == prev_median and prev_median is not None and prev_median > 0:
+        ref, ref_txt = prev_median, f"median of runs analysed so far ({prev_median:.3f} V)"
+    elif nd and nd[0] == nd[0] and nd[0] > 0:
+        ref, ref_txt = nd[0], f"flow-without-droplets level ({nd[0]:.3f} V; no earlier runs analysed)"
+    else:
+        ref, ref_txt = np.nan, ""
     for w in rows:
         lev = "info" if w["reference"] else "warning"; lab = w["role"]
         if lab == "laser off":      # level near 0 V: relative swings meaningless – level only (dark offset)
@@ -733,13 +745,25 @@ def baseline_flags(rows: list, r: dict, prev_median: float, p: dict) -> list[tup
         if w["fast_sd_rel"] == w["fast_sd_rel"] and w["fast_sd_rel"] > lim["fast"]:
             f.append((lev, f"{lab}: FAST SWING SD {w['fast_sd_V']*1000:.1f} mV ({w['fast_sd_rel']*100:.2f} %) "
                            f"(limit {lim['fast']*100:g} %)"))
-        if w["frac_below_baseline_dip"] > _bp(p, "clog_dip_fraction"):
-            f.append((lev, f"{lab}: possible clog – {w['frac_below_baseline_dip']*100:.1f} % of samples > {_bp(p, 'clog_dip_v')} V "
-                           "below baseline (clog reference 261201 run 03: 17 %)"))
-        fac = _bp(p, "clog_baseline_factor")
-        if not w["reference"] and prev_median == prev_median and prev_median > 0 and w["baseline_V"] > fac * prev_median:
-            f.append((lev, f"{lab}: possible clog – baseline {w['baseline_V']:.3f} V > {fac:g}× median of runs analysed so far "
-                           f"({prev_median:.3f} V)"))
+        dips = w["frac_below_baseline_dip"] > dip_f
+        dtxt = f"{w['frac_below_baseline_dip']*100:.1f} % of samples > {dip_v:g} V below baseline"
+        if w["reference"]:
+            if dips:
+                f.append(("info", f"{lab}: {dtxt}"))
+            continue
+        high = ref == ref and w["baseline_V"] > fac * ref
+        rtxt = f"{w['baseline_V'] / ref:.1f}× the {ref_txt}" if ref == ref else ""
+        if high and dips:
+            f.append(("warning", f"{lab}: possible clog – baseline {w['baseline_V']:.3f} V = {rtxt} (limit {fac:g}×) and {dtxt} "
+                                 "(droplets as dips; clog reference 261201 run 03: 8× and 17 %)"))
+        elif dips:
+            f.append(("info", f"{lab}: {dtxt}, " + (f"baseline not raised ({rtxt}, limit {fac:g}×)" if ref == ref else
+                              "no reference level to compare the baseline with (first run, no flow-without-droplets trace) – "
+                              "clog neither confirmed nor excluded") +
+                              " – not the clog signature: dense or dim droplets not cut out as pulses (261202 run 03, no clog observed)"))
+        elif high:
+            f.append(("warning", f"{lab}: raised baseline {w['baseline_V']:.3f} V = {rtxt} (limit {fac:g}×) without droplets as dips – "
+                                 "not the clog signature: realignment, setting change or stray light?"))
     ch = r.get("baseline_change_rel", np.nan)
     if ch == ch and ch is not None and abs(ch) > lim["change"]:
         f.append(("warning", f"baseline changed {r['baseline_change_V']*1000:+.0f} mV ({ch*100:+.1f} %) from VT before to VT after "
@@ -3272,8 +3296,9 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
     without runs.csv the file name, 'file name'; else 'unknown'), ``run_vt_file`` /
     ``run_vt_after_file`` and ``vt_to_droplets_min``. With *read_traces*, VT and reference traces
     get the signal-PMT ``baseline_V`` (median), ``seg_p20_min_V`` / ``seg_p20_max_V`` (20th
-    percentile over 10 segments) and ``clog_suspect`` (baseline > clog_baseline_factor × median
-    VT baseline, step 2a rule).
+    percentile over 10 segments), ``frac_below_baseline_dip``, ``baseline_high`` (baseline >
+    clog_baseline_factor × median VT baseline) and ``clog_suspect`` (baseline_high **and** dip fraction >
+    clog_dip_fraction – step 2a rule, 0.4.0.dev19).
     Without runs.csv, files are grouped by the run number in their names: 'VT NN … 2' = VT after,
     names with 'laser off' / 'no laser' / 'dark' = laser off (with 'droplets on' or a concentration: laser off,
     droplets flowing), otherwise 'no droplets' = flow without droplets – reference traces. With runs.csv the
@@ -3370,19 +3395,24 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
     nm = pd.DataFrame([parse_file_name(f) for f in t.file], index=t.index)
     t = pd.concat([t, nm], axis=1)
     t = t.sort_values("saved", na_position="last").reset_index(drop=True)
-    for c in ["baseline_V", "seg_p20_min_V", "seg_p20_max_V", "vt_to_droplets_min"]:
+    for c in ["baseline_V", "seg_p20_min_V", "seg_p20_max_V", "vt_to_droplets_min", "frac_below_baseline_dip"]:
         t[c] = np.nan
     if read_traces:
+        dip_v = DEFAULT_BASELINE["clog_dip_v"]
         for i, r in t[t.role.isin(["vt", "vt_after", *REFERENCE_ROLES]) & t.exists].iterrows():
             x = load_vt(raw / r.file)[f"pmt{sig}"].values
-            seg = baseline_segments(x)
-            t.loc[i, ["baseline_V", "seg_p20_min_V", "seg_p20_max_V"]] = [round(vt_baseline(x), 4), round(seg.min(), 4), round(seg.max(), 4)]
+            seg = baseline_segments(x); b = vt_baseline(x)
+            t.loc[i, ["baseline_V", "seg_p20_min_V", "seg_p20_max_V", "frac_below_baseline_dip"]] = [
+                round(b, 4), round(seg.min(), 4), round(seg.max(), 4), round(float(np.mean(x < b - dip_v)), 5)]
     for i, r in t[(t.role == "droplets") & t.exists].iterrows():
         v = t[(t.file == r.run_vt_file) & t.exists]
         if len(v):
             t.loc[i, "vt_to_droplets_min"] = round((r.saved - v.saved.iloc[0]).total_seconds() / 60, 1)
     med = t[t.role.isin(["vt", "vt_after"])].baseline_V.median()
-    t["clog_suspect"] = t.role.isin(["vt", "vt_after"]) & (t.baseline_V > fct * med)
+    # 0.4.0.dev19 (backlog item 9): clog = raised baseline AND droplets as dips (step 2a rule); raised baseline alone is
+    # only 'baseline_high' (kept off the baseline axis of Fig. 1, but not called a clog)
+    t["baseline_high"] = t.role.isin(["vt", "vt_after"]) & (t.baseline_V > fct * med)
+    t["clog_suspect"] = t.baseline_high & (t.frac_below_baseline_dip > DEFAULT_BASELINE["clog_dip_fraction"])
     # chip per file (backlog item 8, 0.4.0.dev19): runs.csv `chip` of its run, else experiment.yaml `chip`;
     # files outside runs: experiment.yaml, else the single chip of runs.csv
     ych = str(ey.get("chip")).strip() if chip_tokens(ey.get("chip")) else ""
@@ -3537,8 +3567,14 @@ def timing_checks(t: pd.DataFrame, runs_csv: pd.DataFrame | None = None, sig: in
         ms = vts.size_MB.median()
         for r in vts[(vts.size_MB - ms).abs() > size_tolerance * ms].itertuples():
             add("info", r.run_id, r.file, "VT size", f"{r.size_MB:.1f} MB vs typical {ms:.1f} MB – recording length differs?")
+    fac = DEFAULT_BASELINE["clog_baseline_factor"]
     for r in ok[ok.clog_suspect].itertuples():
-        add("warning", r.run_id, r.file, "clog?", f"VT baseline {r.baseline_V:.2f} V > {DEFAULT_BASELINE['clog_baseline_factor']:g}× the session median")
+        add("warning", r.run_id, r.file, "clog?", f"VT baseline {r.baseline_V:.2f} V > {fac:g}× the session median and "
+            f"{r.frac_below_baseline_dip * 100:.1f} % of samples > {DEFAULT_BASELINE['clog_dip_v']:g} V below it (droplets as dips)")
+    if "baseline_high" in ok.columns:
+        for r in ok[ok.baseline_high & ~ok.clog_suspect].itertuples():
+            add("warning", r.run_id, r.file, "raised baseline", f"VT baseline {r.baseline_V:.2f} V > {fac:g}× the session median "
+                "without droplets as dips – not the clog signature: realignment, setting change or stray light?")
     if expect_laser_off and not (ok.role == "laser_off").any():
         add("info", "", "", "protocol", "no laser-off trace in this session")
     c = pd.DataFrame(out, columns=["level", "run_id", "file", "check", "message"])
@@ -3903,7 +3939,7 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     cols = ["file", "role", "run_id", "saved", "size_MB", "exists", "in_runs_csv", "concentrations", "conc_source",
             "gain_V", "threshold_V", "threshold_source", "vt_to_droplets_min", "baseline_V", "seg_p20_min_V",
             "seg_p20_max_V", "clog_suspect", "name_kind", "name_run", "name_conc", "name_flow", "name_oil_flow", "name_threshold",
-            "name_second", "name_extra", "chip"]
+            "name_second", "name_extra", "chip", "frac_below_baseline_dip", "baseline_high"]
     tt = t[cols].copy()
     for c in ["name_conc", "name_flow", "name_oil_flow"]:
         tt[c] = tt[c].map(_fmt_nums)
@@ -3972,6 +4008,8 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
     """
     import matplotlib.dates as mdates
     notes = notes or {}; warn_files = warn_files or set()
+    if "baseline_high" not in t.columns:            # tables from before 0.4.0.dev19
+        t = t.assign(baseline_high=t.clog_suspect)
     if "exists" in t.columns:
         t = t[t.exists.astype(bool)]
     cc = lambda c: _conc_color(c, cmap_name)
@@ -4042,7 +4080,7 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
         sel = (t.gain_V == g) if g == g else t.gain_V.isna()
         sel_ref = t.role.isin(REFERENCE_ROLES)
         tg = t[sel | (sel_ref if len(gains) == 1 else False)]
-        v = tg[tg.role.isin(["vt", "vt_after", *REFERENCE_ROLES]) & ~tg.clog_suspect]
+        v = tg[tg.role.isin(["vt", "vt_after", *REFERENCE_ROLES]) & ~tg.baseline_high.astype(bool)]
         b.vlines(v.saved, v.seg_p20_min_V, v.seg_p20_max_V, color="tab:blue", lw=5, alpha=0.3,
                  label="range within the VT (20th pct., 10 segments)")
         vv = v[v.role.isin(["vt", "vt_after"])]
@@ -4071,8 +4109,8 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
             prev = key
         for r in dr[dr.threshold_V.isna()].itertuples():
             b.annotate("threshold\nunknown", (r.saved, hi + 0.15 * rng), ha="center", fontsize=8, color="0.4")
-        for r in tg[tg.clog_suspect].itertuples():
-            b.text(r.saved, lo - 0.15 * rng, f"{r.run_id}: {r.baseline_V:.2f} V\n(clog?, off scale)", color="tab:red",
+        for r in tg[tg.baseline_high.astype(bool)].itertuples():
+            b.text(r.saved, lo - 0.15 * rng, f"{r.run_id}: {r.baseline_V:.2f} V\n({'clog?' if r.clog_suspect else 'raised baseline'}, off scale)", color="tab:red",
                    fontsize=8, ha="center")
         b.scatter([], [], marker="_", s=400, lw=3, color="k", label="threshold of the droplets file")
         b.set_ylabel(f"PMT{sig} [V]" + (f"  (gain {g:g} V)" if g == g else ""))
@@ -4080,7 +4118,7 @@ def fig1_file_timing(t: pd.DataFrame, out_png, notes: dict | None = None, exp_la
         ok = vv[vv.role == "vt"]
         if len(ok) > 1:
             b.set_title(f"VT baselines {ok.baseline_V.min():.3f}–{ok.baseline_V.max():.3f} V "
-                        f"({(ok.baseline_V.max() - ok.baseline_V.min()) * 1000:.0f} mV range, clogs excluded)",
+                        f"({(ok.baseline_V.max() - ok.baseline_V.min()) * 1000:.0f} mV range, clogs / raised baselines excluded)",
                         loc="left", fontsize=9)
     axs[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
     axs[-1].set_xlabel(f"clock time file saved ({t.saved.min():%d %b %Y})")
