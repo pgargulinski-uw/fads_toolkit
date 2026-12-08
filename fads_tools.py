@@ -31,8 +31,8 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev18"
-__date__ = "2026-12-07"
+__version__ = "0.4.0.dev19"
+__date__ = "2026-12-08"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
 PMT_COLOR = {1: "tab:green", 2: "tab:blue"}
@@ -196,12 +196,22 @@ class Run:
     def fig(self, name):
         return self.dir / "figures" / name
 
+    @property
+    def chip(self):
+        """Microfluidic chip of this run (backlog item 8, 0.4.0.dev19): runs.csv `chip`, else config.yaml
+        `experiment.chip`, else experiment.yaml `chip` in the data folder; None when not recorded."""
+        for v in (self.meta.get("chip", ""), self.cfg.get("experiment", {}).get("chip"),
+                  _read_yaml(self.data_dir / "experiment.yaml").get("chip") if (self.data_dir / "experiment.yaml").exists() else None):
+            if chip_tokens(v):
+                return str(v).strip()
+        return None
+
     def label(self):
-        return f"run {self.run_id} – {self.meta.get('sample', '')}"
+        return f"run {self.run_id} – {self.meta.get('sample', '')} – chip {self.chip or 'not recorded'}"
 
     def header(self):
         m = self.meta
-        rows = [("run", self.run_id), ("sample", m.get("sample", "")), ("droplets file", m.get("droplets_file", "") or "—"),
+        rows = [("run", self.run_id), ("chip", self.chip or "not recorded"), ("sample", m.get("sample", "")), ("droplets file", m.get("droplets_file", "") or "—"),
                 ("VT file", m.get("vt_file", "") or "—")] + \
                ([("VT file after", m.get("vt_file_after"))] if m.get("vt_file_after", "") else []) + \
                [("signal PMT", f"PMT{self.sig} ({m.get('signal_pmt', '')})"),
@@ -1758,7 +1768,8 @@ def run_step5(run: Run, show=True) -> dict:
 # =============================================================================
 def write_step_summary(run: Run, step: int, name: str, numbers: dict, flags, params: dict | None = None):
     lines = [f"# Step {step} – {name} – {run.label()}", "",
-             f"*{_dt.date.today().isoformat()} · fads_tools {run.cfg.get('tools_version', __version__)} · signal PMT{run.sig}*", "",
+             f"*{_dt.date.today().isoformat()} · fads_tools {run.cfg.get('tools_version', __version__)} · signal PMT{run.sig}"
+             f" · chip {run.chip or 'not recorded'}*", "",
              "## Parameters", "| parameter | value |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in (params or {}).items()]
     lines += ["", "## Key numbers", "| quantity | value |", "|---|---|"]
@@ -3372,7 +3383,14 @@ def file_timing_table(experiment_dir=None, sig: int = 2, data_dir=None, raw_dir=
             t.loc[i, "vt_to_droplets_min"] = round((r.saved - v.saved.iloc[0]).total_seconds() / 60, 1)
     med = t[t.role.isin(["vt", "vt_after"])].baseline_V.median()
     t["clog_suspect"] = t.role.isin(["vt", "vt_after"]) & (t.baseline_V > fct * med)
-    t.attrs.update(runs_csv=rc is not None, raw_dir=str(raw), session_date=str(ey.get("date", "") or ""))
+    # chip per file (backlog item 8, 0.4.0.dev19): runs.csv `chip` of its run, else experiment.yaml `chip`;
+    # files outside runs: experiment.yaml, else the single chip of runs.csv
+    ych = str(ey.get("chip")).strip() if chip_tokens(ey.get("chip")) else ""
+    per_run = {rid: str(c).strip() for rid, c in rc["chip"].items() if chip_tokens(c)} if rc is not None and "chip" in rc.columns else {}
+    one = _chip_list(per_run.values())
+    t["chip"] = [per_run.get(r, ych) if r else (ych or (one[0] if len(one) == 1 else "")) for r in t.run_id]
+    t.attrs.update(runs_csv=rc is not None, raw_dir=str(raw), data_dir=str(data_dir), session_date=str(ey.get("date", "") or ""),
+                   experiment_yaml=ey)
     return t
 
 
@@ -3541,27 +3559,92 @@ def find_description(*folders) -> list:
     return list(dict.fromkeys(out))
 
 
-def read_description(path) -> dict:
-    """Text and run log of a written experiment description (since 0.4.0).
+# ---- chip (backlog items 8 + 16, 0.4.0.dev19) --------------------------------------------------
+_CHIP_STOP = {"chip", "chips", "the", "and", "with", "of", "on", "in", "for", "folder", "subfolder", "data", "raw", "files"}
+_CHIP_VER = r"v\d+(?:\.\d+)?"          # version word ('v9'); plain numbers are neither name nor version
 
-    Returns ``text`` (None for .docx / .pdf – read those by hand), ``sections`` (markdown headings)
-    and ``runs``: the first markdown table whose first column is 'run…', with columns mapped to
-    run_id / vt_file / droplets_file / sample / threshold / flow / time / comment (unknown columns
-    kept as they are). Template: ``templates/experiment_description_template.md``.
+
+def chip_tokens(s) -> set:
+    """Distinctive words of a chip name, lower case ('SADS v9' → {'sads', 'v9'}, 'lens chip' → {'lens'});
+    empty for '', 'unknown', 'none', 'n/a', NaN. Used to compare chip names written in different places
+    (runs.csv, experiment.yaml, folder names, the description)."""
+    if s is None or (isinstance(s, float) and s != s):
+        return set()
+    s = str(s).strip()
+    if s.lower() in ("", "nan", "none", "unknown", "n/a", "-", "—"):
+        return set()
+    return {w for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) >= 2 and w not in _CHIP_STOP}
+
+
+def same_chip(a, b) -> bool:
+    """True when two chip texts name the same chip: they share a name word ('SADS chip' ~ 'SADS v9'), and
+    their versions, when both give one, overlap ('SADS v9' ≁ 'SADS v8'). *b* may be a longer text (a folder
+    name, the description's Setup section)."""
+    ta, tb = chip_tokens(a), chip_tokens(b)
+    va, vb = {w for w in ta if re.fullmatch(_CHIP_VER, w)}, {w for w in tb if re.fullmatch(_CHIP_VER, w)}
+    na, nb = {w for w in ta - va if not w.isdigit()}, {w for w in tb - vb if not w.isdigit()}
+    if va and vb and not (va & vb):
+        return False
+    return bool(na & nb) if na and nb else bool(ta & tb)
+
+
+def _chip_list(chips) -> list:
+    """Distinct recorded chip names in order of appearance (same chip written twice counted once)."""
+    out = []
+    for c in chips:
+        if chip_tokens(c) and not any(str(c).strip() == o for o in out):
+            out.append(str(c).strip())
+    return out
+
+
+def _log_label(lines, start, header_cell) -> str:
+    """Chip label of a run-log table starting at line *start*: a 'Chip: …' line, else the first **bold** text of
+    the paragraph just above the table (stops at a heading or another table), else the words before 'run' in the
+    table's first header cell ('lens run' → 'lens')."""
+    para, j = [], start - 1
+    while j >= 0 and not lines[j].lstrip().startswith(("#", "|")):
+        if lines[j].strip():
+            para.insert(0, lines[j])
+        elif para:
+            break
+        j -= 1
+    txt = "\n".join(para)
+    m = re.search(r"(?im)\bchip\s*\**\s*:\s*\**\s*([^\n*`(|]+)", txt)
+    if m and m.group(1).strip():
+        return m.group(1).strip().rstrip(".")
+    m = re.search(r"\*\*([^*]+)\*\*", txt)
+    if m:
+        return m.group(1).strip()
+    pre = re.split(r"(?i)\brun", header_cell)[0].strip()
+    return pre
+
+
+def read_description(path) -> dict:
+    """Text and run log(s) of a written experiment description (since 0.4.0).
+
+    Returns ``text`` (None for .docx / .pdf – read those by hand), ``sections`` (markdown headings),
+    ``setup`` (text of the Setup section, '' if none) and ``runs``: every markdown table whose first
+    column is '… run…' (0.4.0.dev19, backlog item 16: one run log per chip, e.g. 'run' and 'lens run'),
+    with columns mapped to run_id / vt_file / droplets_file / sample / threshold / flow / time / comment
+    (unknown columns kept as they are) plus ``log`` (1, 2, … in document order) and ``log_chip`` (chip
+    label of that table, ``_log_label``). ``logs`` = one dict per table (log, chip, n_runs).
+    Template: ``templates/experiment_description_template.md``.
     """
     p = Path(path)
     if p.suffix.lower() not in (".md", ".txt", ""):
-        return dict(path=p, text=None, sections=[], runs=pd.DataFrame())
+        return dict(path=p, text=None, sections=[], setup="", runs=pd.DataFrame(), logs=[])
     text = p.read_text(encoding="utf-8", errors="replace")
     sections = [ln.lstrip("#").strip() for ln in text.splitlines() if ln.startswith("#")]
-    runs = pd.DataFrame()
+    m = re.search(r"(?ims)^#+\s*setup\b.*?$(.*?)(?=^#{1,2}\s|\Z)", text)
+    setup = m.group(1) if m else ""
+    tables, logs = [], []
     lines = text.splitlines()
     for i, ln in enumerate(lines):
         cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        if ln.strip().startswith("|") and cells and re.match(r"(?i)^run", cells[0]) and i + 1 < len(lines) \
+        if ln.strip().startswith("|") and cells and re.search(r"(?i)(^|\s)run(\b|s\b)", cells[0]) and i + 1 < len(lines) \
                 and re.match(r"^\s*\|?\s*:?-{2,}", lines[i + 1]):
-            names = []
-            for c in cells:
+            names = ["run_id"]
+            for c in cells[1:]:
                 key = next((k for k, rx in _DESC_COLS if re.search(rx, c, re.I)), c)
                 names.append(key if key not in names else c)
             rows = []
@@ -3570,10 +3653,85 @@ def read_description(path) -> dict:
                     break
                 v = [c.strip() for c in ln2.strip().strip("|").split("|")]
                 rows.append(dict(zip(names, v + [""] * (len(names) - len(v)))))
-            runs = pd.DataFrame(rows)
-            runs = runs[runs["run_id"].astype(str).str.strip() != ""].reset_index(drop=True)
-            break
-    return dict(path=p, text=text, sections=sections, runs=runs)
+            r = pd.DataFrame(rows, columns=names)
+            r = r[r["run_id"].astype(str).str.strip() != ""].reset_index(drop=True)
+            k = len(logs) + 1
+            lab = _log_label(lines, i, cells[0])
+            r.insert(0, "log_chip", lab); r.insert(0, "log", k)
+            tables.append(r); logs.append(dict(log=k, chip=lab, n_runs=len(r)))
+    runs = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
+    return dict(path=p, text=text, sections=sections, setup=setup, runs=runs, logs=logs)
+
+
+def select_run_logs(desc: dict, chips) -> tuple:
+    """The run log(s) of *desc* that belong to *chips* (backlog item 16, 0.4.0.dev19) → (runs, note, level).
+    One run log: used as it is (level 'warning' if its chip label names another chip). Several: those whose
+    label is the same chip as one of *chips* (``same_chip``); none matching → empty runs + warning."""
+    d, logs = desc["runs"], desc.get("logs") or []
+    chips = [c for c in chips if chip_tokens(c)]
+    if len(logs) <= 1:
+        lab = logs[0]["chip"] if logs else ""
+        if lab and chips and chip_tokens(lab) and not any(same_chip(c, lab) for c in chips):
+            return d, f"the only run log is labelled '{lab}', the data are from chip {' / '.join(chips)} – checked anyway", "warning"
+        return d, "", ""
+    names = ", ".join(f"'{x['chip'] or 'unlabelled'}'" for x in logs)
+    use = [x["log"] for x in logs if x["chip"] and any(same_chip(c, x["chip"]) for c in chips)]
+    if not use:
+        why = (f"none is labelled with the chip of these data ({' / '.join(chips)})" if chips
+               else "no chip recorded for these data, so the right one is not known")
+        return d.iloc[0:0], (f"description has {len(logs)} run logs ({names}); {why} – run log not checked. Label each run "
+                             "log with its chip (a '**Chip:** <name>' line above the table) and record the chip in "
+                             "experiment.yaml / runs.csv"), "warning"
+    other = [f"'{x['chip'] or 'unlabelled'}'" for x in logs if x["log"] not in use]
+    used = [f"'{x['chip']}'" for x in logs if x["log"] in use]
+    return d[d.log.isin(use)].reset_index(drop=True), (f"description has {len(logs)} run logs: checked {', '.join(used)} "
+                                                        f"(chip of these data), skipped {', '.join(other)}"), "info"
+
+
+def chip_checks(t: pd.DataFrame, runs_csv: pd.DataFrame | None, exp_yaml: dict | None, desc: dict | None,
+                folders=()) -> pd.DataFrame:
+    """Is the microfluidic chip recorded, and do all sources agree? (backlog item 8, 0.4.0.dev19).
+    Same columns as ``timing_checks``. *t* = ``file_timing_table`` (column ``chip``); *folders* = data / raw
+    folders of the session. Warnings: no chip recorded (runs.csv `chip` / experiment.yaml `chip`); runs without
+    a chip; a chip subfolder whose name names another chip (a folder starting with YYMMDD is the session
+    folder and not compared); a recorded chip not named in the description's Setup section. Info: chips of the
+    session; runs.csv chip differing from experiment.yaml."""
+    out, cols = [], ["level", "run_id", "file", "check", "message"]
+    add = lambda lv, rid, f, msg: out.append(dict(level=lv, run_id=rid, file=f, check="chip", message=msg))
+    ey = exp_yaml or {}
+    data = t[t.exists & t.role.isin(["vt", "droplets", "vt_after"])] if len(t) else t
+    chips = _chip_list(data.chip) if "chip" in data.columns else []
+    subs = list(dict.fromkeys(Path(f).name for f in folders if f is not None and not re.match(r"^\d{6}", Path(f).name)))
+    if not chips:
+        hint = ""
+        if subs:
+            hint += f"; the raw files sit in subfolder '{subs[0]}' – is that the chip? (a folder name alone is not a record)"
+        said = [ln.strip(" -*") for ln in (desc or {}).get("setup", "").splitlines()
+                if re.search(r"(?i)\bchip", ln) and re.sub(r"(?i)^[^:]*chips?[^:]*:\**", "", ln).strip(" -*")]
+        if said:
+            hint += f"; description Setup says: “{said[0].replace('**', '').replace('`', '')[:120]}”"
+        add("warning", "", "", "chip not recorded – add `chip` to experiment.yaml (one chip in the session) or a `chip` "
+            "column to runs.csv (per run, when a session compares chips)" + hint)
+        return pd.DataFrame(out, columns=cols)
+    add("info", "", "", f"chip(s): {', '.join(chips)}")
+    missing = sorted({r.run_id for r in data.itertuples() if not chip_tokens(r.chip) and r.run_id})
+    if missing:
+        add("warning", ", ".join(missing), "", "no chip recorded for these runs (runs.csv `chip` empty, no `chip` in experiment.yaml)")
+    ych = ey.get("chip")
+    if runs_csv is not None and "chip" in runs_csv.columns and chip_tokens(ych):
+        for rid, c in runs_csv["chip"].items():
+            if chip_tokens(c) and not same_chip(c, ych):
+                add("info", rid, "", f"runs.csv chip '{c}' differs from experiment.yaml chip '{ych}' (runs.csv used)")
+    for s in subs:
+        if chip_tokens(s) and not any(same_chip(c, s) for c in chips):
+            add("warning", "", "", f"data folder '{s}' does not name the recorded chip ({', '.join(chips)}) – which is right?")
+    if desc is not None and desc.get("text") is not None:
+        where = desc.get("setup") or desc["text"]
+        sec = "Setup section" if desc.get("setup") else "description (no Setup section)"
+        for c in chips:
+            if not same_chip(c, where):
+                add("warning", "", desc["path"].name, f"chip '{c}' not named in the {sec} – check Setup → Chip")
+    return pd.DataFrame(out, columns=cols)
 
 
 def _cell_nums(s) -> tuple:
@@ -3581,13 +3739,15 @@ def _cell_nums(s) -> tuple:
     return tuple(float(x) for x in re.findall(r"\d+(?:\.\d+)?", str(s).replace(",", ".")))
 
 
-def description_checks(desc: dict | None, t: pd.DataFrame, time_tolerance_min: float = 10) -> pd.DataFrame:
+def description_checks(desc: dict | None, t: pd.DataFrame, time_tolerance_min: float = 10, chips=()) -> pd.DataFrame:
     """Run log of the written description vs the raw files (since 0.4.0). Same columns as
     ``timing_checks``. Warnings: no description; runs described but without files / files without a
     described run; files named in the description that do not exist; concentration, threshold or
     flow in the description differing from the file names. Info: description without a run log
     (free text only – read and cross-check by hand), not machine-readable (.docx / .pdf), described
-    time > *time_tolerance_min* from the save time. The free text itself is not checked here."""
+    time > *time_tolerance_min* from the save time. The free text itself is not checked here.
+    Several run logs (one per chip, 0.4.0.dev19): only the one labelled with the chip of these data
+    (*chips*) is checked (``select_run_logs``)."""
     out = []
     add = lambda lv, rid, f, chk, msg: out.append(dict(level=lv, run_id=rid, file=f, check=chk, message=msg))
     cols = ["level", "run_id", "file", "check", "message"]
@@ -3598,10 +3758,14 @@ def description_checks(desc: dict | None, t: pd.DataFrame, time_tolerance_min: f
     if desc["text"] is None:
         add("info", "", desc["path"].name, "description", "description is not plain text – read it by hand and cross-check every statement")
         return pd.DataFrame(out, columns=cols)
-    d = desc["runs"]
-    if not len(d):
+    if not len(desc["runs"]):
         add("info", "", desc["path"].name, "description", "description has no run-log table – runs, samples and thresholds "
             "only in free text: cross-check by hand")
+        return pd.DataFrame(out, columns=cols)
+    d, note, lv = select_run_logs(desc, chips)
+    if note:
+        add(lv, "", desc["path"].name, "description run logs", note)
+    if not len(d):
         return pd.DataFrame(out, columns=cols)
     ok = t[t.exists & t.name_kind.isin(["vt", "droplets"])]
     num = lambda s: int(m.group(0)) if (m := re.match(r"\d+", str(s).strip())) else None
@@ -3711,13 +3875,22 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
             ddir = ddir.parent
     rc = read_runs_csv(ddir / "runs.csv") if ddir is not None and (ddir / "runs.csv").exists() else None
     chk = timing_checks(t, rc, sig=sig, expect_vt_after=expect_vt_after, expect_laser_off=expect_laser_off)
-    dfiles = [Path(description)] if description else find_description(ddir, Path(t.attrs["raw_dir"]))
+    rawd = Path(t.attrs["raw_dir"])
+    dfiles = [Path(description)] if description else find_description(ddir, rawd)
+    if not dfiles and ddir is not None and re.match(r"^\d{6}", ddir.parent.name):
+        dfiles = find_description(ddir.parent)     # chip subfolder with its own runs.csv: description one level up (day 4)
     desc = read_description(dfiles[0]) if dfiles else None
     if desc is not None:
         shutil.copy(desc["path"], out / f"copy_of_{desc['path'].name}")
         if len(desc["runs"]):
             desc["runs"].to_csv(out / "tables" / "description_runs.csv", index=False)
-    dchk = description_checks(desc, t)
+    okd = t[t.exists & t.role.isin(["vt", "droplets", "vt_after"])]
+    chips = _chip_list(okd.chip)
+    folders = [rawd] + ([ddir] if ddir is not None else [])
+    cchk = chip_checks(t, rc, t.attrs.get("experiment_yaml"), desc, folders)
+    sub_chip = [f.name for f in folders if not re.match(r"^\d{6}", f.name)]
+    dchk = description_checks(desc, t, chips=chips or sub_chip)
+    dchk = pd.concat([cchk, dchk], ignore_index=True)
     ddates = document_dates_checks([desc['path'] if desc is not None else None] + ([ddir / 'notes.md'] if ddir is not None else []),
                                    t[t.exists].saved.min() if t.exists.any() else None,
                                    desc['text'] if desc is not None else None)
@@ -3730,7 +3903,7 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     cols = ["file", "role", "run_id", "saved", "size_MB", "exists", "in_runs_csv", "concentrations", "conc_source",
             "gain_V", "threshold_V", "threshold_source", "vt_to_droplets_min", "baseline_V", "seg_p20_min_V",
             "seg_p20_max_V", "clog_suspect", "name_kind", "name_run", "name_conc", "name_flow", "name_oil_flow", "name_threshold",
-            "name_second", "name_extra"]
+            "name_second", "name_extra", "chip"]
     tt = t[cols].copy()
     for c in ["name_conc", "name_flow", "name_oil_flow"]:
         tt[c] = tt[c].map(_fmt_nums)
@@ -3741,11 +3914,12 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     warn = {f for r in chk[chk.level == "warning"].itertuples() for f in str(r.file).split("; ") if f}
     fig = fig1_file_timing(t, out / "step1_timing_checkpoint.png", notes=notes, exp_label=exp_label, unit=unit,
                            conc_label=conc_label, sig=sig, flags=flags, warn_files=warn,
-                           title="Step 1 – file timing check (intake)")
+                           title=f"Step 1 – file timing check (intake)  |  chip: {', '.join(chips) or 'NOT RECORDED'}")
     nw, ni = int((chk.level == "warning").sum()), int((chk.level == "info").sum())
     src = "runs.csv" if t.attrs.get("runs_csv") else "file names only (no runs.csv yet)"
     md = [f"# Step 1 – file timing check{' – ' + exp_label if exp_label else ''}", "",
           f"fads_tools {__version__} · raw folder `{t.attrs['raw_dir']}` · runs from {src}", "",
+          f"- chip: {', '.join(chips) or '**not recorded**'}",
           f"- files: {int(t.exists.sum())} ({int((t.role == 'vt').sum() + (t.role == 'vt_after').sum())} VT, "
           f"{int((t.role == 'droplets').sum())} droplets, {int(t.role.isin(REFERENCE_ROLES).sum())} reference, "
           f"{int((t.role == 'other').sum())} other)",
@@ -3757,7 +3931,8 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     else:
         md += [f"`{desc['path'].name}` (copied here as `copy_of_{desc['path'].name}`)" +
                (f"; sections: {', '.join(desc['sections'])}" if desc["sections"] else "") +
-               (f"; run log: {len(desc['runs'])} runs (`tables/description_runs.csv`)" if len(desc["runs"]) else "; no run-log table"), "",
+               (f"; run log{'s' if len(desc['logs']) > 1 else ''}: " + ", ".join(f"{x['chip'] or 'unlabelled'} – {x['n_runs']} runs" for x in desc["logs"])
+                + " (`tables/description_runs.csv`)" if len(desc["runs"]) else "; no run-log table"), "",
                "Run log checked against the files below. **Free text: read every statement and cross-check it against the data, "
                "screenshots and file times before using it** (operator notes can carry copied boilerplate – 261201 laser / sorting / oil). "
                "Record conflicts as open questions and the source of each final value in `provenance.csv`.", ""]
@@ -3768,7 +3943,7 @@ def run_intake_timing(out_dir, experiment_dir=None, data_dir=None, raw_dir=None,
     (out / "step1_timing_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     if not show:
         plt.close(fig)
-    return dict(table=t, checks=chk, fig=fig)
+    return dict(table=t, checks=chk, fig=fig, chips=chips)
 
 
 def _stagger(times, min_gap, levels=3):
@@ -4910,6 +5085,27 @@ def plot_step6c_checkpoint(snr, vts, dsum, dch, sens, nia, bg, sb, pool_ids, not
 # Report helper (markdown → self-contained HTML → PDF)
 # ---------------------------------------------------------------------------
 
+def report_chip_line(*data_dirs) -> str:
+    """Chip line for a report / TL;DR header (backlog item 8, 0.4.0.dev19), from runs.csv `chip` (else
+    experiment.yaml `chip`) of each data folder: '**Chip:** SADS v9 (runs 04–08) · lens chip (runs 04–07)'.
+    Unrecorded chips are written as 'not recorded'."""
+    parts = []
+    for dd in data_dirs:
+        dd = Path(dd)
+        ey = _read_yaml(dd / "experiment.yaml") if (dd / "experiment.yaml").exists() else {}
+        rc = read_runs_csv(dd / "runs.csv") if (dd / "runs.csv").exists() else None
+        by = {}
+        if rc is not None:
+            for rid, c in (rc["chip"] if "chip" in rc.columns else pd.Series("", index=rc.index)).items():
+                c = str(c).strip() if chip_tokens(c) else (str(ey.get("chip")).strip() if chip_tokens(ey.get("chip")) else "not recorded")
+                by.setdefault(c, []).append(str(rid))
+        else:
+            by[str(ey.get("chip")).strip() if chip_tokens(ey.get("chip")) else "not recorded"] = []
+        for c, ids in by.items():
+            parts.append(c + (f" (run{'s' if len(ids) > 1 else ''} {ids[0]}{'–' + ids[-1] if len(ids) > 1 else ''})" if ids else ""))
+    return "**Chip:** " + " · ".join(parts)
+
+
 def render_report(md_path, out_html, out_pdf=None) -> None:
     """Convert a markdown report to self-contained HTML and optionally PDF.
 
@@ -4936,6 +5132,9 @@ def render_report(md_path, out_html, out_pdf=None) -> None:
 
     md_path = Path(md_path); md_dir = md_path.parent
     text = md_path.read_text(encoding="utf-8")
+    if not re.search(r"(?i)\bchips?\b", "\n".join(text.splitlines()[:15])):
+        print(f"render_report: {md_path.name} – the header (first 15 lines) does not name the chip; "
+              "add the line from report_chip_line(<data folder(s)>)")
     body = _md_lib.markdown(text, extensions=["tables", "fenced_code"])
 
     _MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",

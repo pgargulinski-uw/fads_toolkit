@@ -14,7 +14,8 @@
 What was measured and why; what this session should answer.
 
 ## Setup
-- Chip / optical setup (e.g. SADS v9 two-fiber, LENS v4 fiber + objective), Z position:
+- Chip (type + version, one line per chip if several – same name as `chip` in experiment.yaml / runs.csv, e.g. SADS v9, LENS v4):
+- Optical setup (e.g. two-fiber, fiber + objective), Z position:
 - Laser (model, wavelength, power % / mW):
 - PMT roles and gains (PMT1 / PMT2, control voltage):
 - Oil, surfactant, RI-matching:
@@ -29,7 +30,10 @@ how thresholds were set, how flows were set.
 
 ## Run log
 One row per run, in the order recorded. Run numbers as in the file names; several files in one cell separated by `;`.
+**One table per chip**, each under a `**Chip:** <name>` line (step 1 checks only the table of the chip being analysed).
 Sample as concentration(s) (`0.1`, `0.1 + 1`, `pool`); threshold in V; flows in µL/h (`30`, `15 + 15`); time = clock time (HH:MM).
+
+**Chip:** 
 
 | run | VT file(s) | droplets file | sample | threshold [V] | flow [µL/h] | time | comment |
 |---|---|---|---|---|---|---|---|
