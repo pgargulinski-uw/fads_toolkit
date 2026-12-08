@@ -31,7 +31,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from scipy.stats import gaussian_kde
 
-__version__ = "0.4.0.dev20"
+__version__ = "0.4.0.dev21"
 __date__ = "2026-12-08"
 
 DROPLET_COLS = ["sorted", "amp1", "width1", "area1", "fwhm1", "amp2", "width2", "area2", "fwhm2"]
@@ -5388,3 +5388,257 @@ def run_vt_readout(run, bands=None, show: bool = False, fwhm_us=None, **pulse_kw
         md.append(f"- Threshold advice: <= {tc['advice_V']:.2f} V above the local baseline captures {tc['target']:.0%} of the main pulses.")
     (run.dir / "vt_readout_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     return dict(pulses=p, populations=pops, capture=tc, fig=fig, flags=flags)
+
+# =============================================================================
+#  VT-area readout + length rule C (since 0.4.0.dev21, backlog item 11)
+# =============================================================================
+VT_AREA_COLS = ["t_s", "local_base_V", "amp_raw_V", "amp_sm_V", "dur_ext_us", "fwhm_sm_us", "area_Vus", "fill", "raw_over_sm"]
+VT_AREA_DEFAULTS = dict(vt_area_det_v=0.03, vt_area_ext_v=0.01, vt_area_min_len_us=1000.0, vt_area_rule_c_q=0.95,
+                        vt_area_cplus_amp_v=0.15, vt_area_cplus_area_factor=2.0, vt_area_cminus_frac=0.85)
+
+
+def vt_area_pulses(x, sampling_us: float = 5.0, det_v: float = 0.03, ext_v: float = 0.01, smooth_us: float = 50,
+                   min_dur_us: float = 200, base_window_ms: float = 40, keep_trace: bool = False):
+    """Droplet pulses in a VT trace with their AREA, threshold-free (port of the 261203 day-4 step 6 detector, Paweł:
+    VT area = main readout for spiky / partly digested droplets).
+
+    Local baseline = running median over ~*base_window_ms* (every 20th sample, as ``vt_local_pulses``). A pulse starts
+    where the *smooth_us* moving average rises above base + *det_v* for >= *min_dur_us*; its extent is extended both
+    ways to where the smoothed trace falls below base + *ext_v* (overlapping extents skipped). Per pulse: ``t_s``
+    (extent start), ``local_base_V``, ``amp_raw_V`` (raw max above base), ``amp_sm_V`` (smoothed peak above base),
+    ``dur_ext_us`` (extent = droplet length), ``fwhm_sm_us``, ``area_Vus`` = Σ(raw − local base) × sampling time over
+    the extent, ``fill`` = area / (amp_sm × length) (low = spiky / peaked), ``raw_over_sm``. With *keep_trace* also
+    returns each pulse's trace (± 100 samples, minus its local base)."""
+    x = np.asarray(x, np.float64); us = sampling_us
+    n_sm = max(1, int(round(smooth_us / us)))
+    sm = np.convolve(x, np.ones(n_sm) / n_sm, "same"); k = int(round(base_window_ms * 1000 / us / 20)) | 1
+    base = median_filter(x[::20], size=k, mode="nearest").repeat(20)[:len(x)]
+    above = sm > base + det_v; dd = np.diff(above.astype(np.int8)); st = np.where(dd == 1)[0] + 1; en = np.where(dd == -1)[0] + 1
+    if len(en) and len(st) and en[0] < st[0]:
+        en = en[1:]
+    st = st[:len(en)]; low = sm > base + ext_v; rows, tr = [], []; last = 0
+    for s, e in zip(st, en):
+        if (e - s) * us < min_dur_us or s < last:
+            continue
+        a0 = s
+        while a0 > 0 and low[a0 - 1]:
+            a0 -= 1
+        b0 = e
+        while b0 < len(x) and low[b0]:
+            b0 += 1
+        last = b0; lb = float(base[s]); seg = x[a0:b0] - lb; ssg = sm[a0:b0] - lb; a = float(ssg.max())
+        rows.append(dict(t_s=a0 * us * 1e-6, local_base_V=lb, amp_raw_V=float(seg.max()), amp_sm_V=a, dur_ext_us=(b0 - a0) * us,
+                         fwhm_sm_us=int((ssg > a / 2).sum()) * us, area_Vus=float(seg.sum() * us)))
+        if keep_trace:
+            tr.append(x[max(0, a0 - 100):b0 + 100] - lb)
+    p = pd.DataFrame(rows, columns=VT_AREA_COLS[:7])
+    p["fill"] = p.area_Vus / (p.amp_sm_V * p.dur_ext_us) if len(p) else pd.Series(dtype=float)
+    p["raw_over_sm"] = p.amp_raw_V / p.amp_sm_V if len(p) else pd.Series(dtype=float)
+    p.attrs.update(duration_s=len(x) * us * 1e-6)
+    return (p, tr) if keep_trace else p
+
+
+def _vta(p: dict, k: str):
+    return p.get(k, VT_AREA_DEFAULTS[k])
+
+
+def vt_area_run_pulses(run, det_v=None, ext_v=None) -> pd.DataFrame:
+    """``vt_area_pulses`` of every VT of a run (VT before + after), with run_id / role / file / vt_s columns. Reads only."""
+    p = run.p; us = p.get("sampling_us", 5.0); out = []
+    for role, pth in [("VT before", run.vt_path), ("VT after", run.vt_after_path)]:
+        if pth is None or not pth.exists():
+            continue
+        x = load_vt(pth, us)[f"pmt{run.sig}"].to_numpy(np.float64)
+        q = vt_area_pulses(x, us, det_v=det_v if det_v is not None else _vta(p, "vt_area_det_v"),
+                           ext_v=ext_v if ext_v is not None else _vta(p, "vt_area_ext_v"))
+        q["run_id"], q["role"], q["file"], q["vt_s"] = run.run_id, role, pth.name, len(x) * us * 1e-6
+        out.append(q)
+    cols = VT_AREA_COLS + ["run_id", "role", "file", "vt_s"]
+    return pd.concat(out, ignore_index=True)[cols] if out else pd.DataFrame(columns=cols)
+
+
+def droplet_pulses(p: pd.DataFrame, min_len_us: float = 1000, amp_range=None) -> pd.DataFrame:
+    """Droplet-like VT-area pulses: extent >= *min_len_us* (shorter = oil events / fragments, day 4), optionally
+    amp_sm in [lo, hi) (*amp_range*, e.g. one sample of a two-sample run, or an upper cut for bright foreign events)."""
+    q = p[p.dur_ext_us >= min_len_us]
+    if amp_range is not None:
+        q = q[(q.amp_sm_V >= amp_range[0]) & (q.amp_sm_V < amp_range[1])]
+    return q
+
+
+def length_rule_c(p: pd.DataFrame, ref: pd.DataFrame, q: float = 0.95) -> dict:
+    """Length rule C (Paweł 2026-12-04): remove only droplets LONGER than the *q* quantile (p95) of the reference
+    (C−, undigested) droplet length – merged droplets; keep shorter ones (digested droplets can be short / spiky).
+    *p*, *ref*: droplet-like pulses (``droplet_pulses``). Returns kept, ref_kept (the rule applied to the reference
+    too), cutoff_us, n_all, n_kept, frac_removed."""
+    hi = float(ref.dur_ext_us.quantile(q)) if len(ref) else np.nan
+    kept = p[p.dur_ext_us <= hi]
+    return dict(kept=kept, ref_kept=ref[ref.dur_ext_us <= hi], cutoff_us=hi, n_all=len(p), n_kept=len(kept),
+                frac_removed=1 - len(kept) / max(len(p), 1))
+
+
+def vt_area_readouts(pulses: dict, ref: str = "C−", cplus: str | None = "C+", min_len_us: float = 1000,
+                     q: float = 0.95, amp_range: dict | None = None, cplus_amp_v: float = 0.15,
+                     cplus_area_factor: float = 2.0, cminus_frac: float = 0.85, window: bool = True) -> dict:
+    """Readouts of every sample relative to the reference (*ref*, C−) from VT-area pulses, under length rule C.
+
+    *pulses* {sample: all VT-area pulses of its run(s)}; *amp_range* {sample: (lo, hi)} amplitude selection per sample
+    (applied to that sample only, also when it is the reference or C+). Returns:
+    ``readouts`` – one row per sample other than *ref*: n_all (droplet-like), n_rule (kept by rule C), frac_removed_long,
+    area_rel_rule / amp_rel_rule (median / median of the rule-C reference), area_rel_all (no rule, vs all reference
+    droplets), and with *window* the C−-length window p5–p95 (n_window, area_rel_window – side column only);
+    ``classes`` – one row per sample (reference included) × on area / amplitude: n, removed_long_pct and the shares
+    (in %) C+-like (< *cplus_amp_v* V on amplitude, < *cplus_area_factor* × the rule-C C+ median on area), C−-like
+    (>= *cminus_frac* × the rule-C reference median) and between; no C+ sample → area C+-like limit n/a (NaN);
+    ``cutoff_us`` (rule-C length limit) and ``window_us`` (p5, p95)."""
+    amp_range = amp_range or {}
+    dp = {k: droplet_pulses(v, min_len_us, amp_range.get(k)) for k, v in pulses.items()}
+    cm = dp[ref]; rc = {k: length_rule_c(v, cm, q) for k, v in dp.items()}
+    cmu = rc[ref]["kept"]; lo_w, hi_w = (cm.dur_ext_us.quantile(round(1 - q, 10)), cm.dur_ext_us.quantile(q)) if len(cm) else (np.nan, np.nan)
+    cmw = cm[(cm.dur_ext_us >= lo_w) & (cm.dur_ext_us <= hi_w)]
+    med = lambda s: s.median() if len(s) else np.nan
+    rows = []
+    for k, p in dp.items():
+        if k == ref:
+            continue
+        u = rc[k]["kept"]; w = p[(p.dur_ext_us >= lo_w) & (p.dur_ext_us <= hi_w)]
+        r = dict(sample=k, n_all=len(p), n_rule=len(u), frac_removed_long=rc[k]["frac_removed"],
+                 area_rel_rule=med(u.area_Vus) / med(cmu.area_Vus), amp_rel_rule=med(u.amp_sm_V) / med(cmu.amp_sm_V),
+                 area_rel_all=med(p.area_Vus) / med(cm.area_Vus))
+        if window:
+            r.update(n_window=len(w), area_rel_window=med(w.area_Vus) / med(cmw.area_Vus))
+        rows.append(r)
+    cp_area = cplus_area_factor * med(rc[cplus]["kept"].area_Vus) if cplus in rc else np.nan
+    cls = []
+    for k in dp:
+        u = rc[k]["kept"]
+        for on, col, lo in [("area", "area_Vus", cp_area), ("amplitude", "amp_sm_V", cplus_amp_v)]:
+            hi = cminus_frac * med(cmu[col]); a = u[col]
+            cls.append(dict(sample=k, on=on, n=len(a), removed_long_pct=rc[k]["frac_removed"] * 100,
+                            C_plus_like=(a < lo).mean() * 100 if lo == lo and len(a) else np.nan,
+                            between=((a >= lo) & (a < hi)).mean() * 100 if lo == lo and len(a) else np.nan,
+                            C_minus_like=(a >= hi).mean() * 100 if len(a) else np.nan))
+    return dict(readouts=pd.DataFrame(rows), classes=pd.DataFrame(cls), cutoff_us=rc[ref]["cutoff_us"], window_us=(lo_w, hi_w),
+                droplets=dp, rule_c=rc)
+
+
+def run_vt_area(run, show: bool = False) -> dict:
+    """Optional per-run VT-area step (since 0.4.0.dev21): ``vt_area_pulses`` on the run's VT(s) → cache/vt_area_pulses.csv,
+    tables/vt_area_summary.csv (droplet-like pulses >= ``params.vt_area_min_len_us``: n, rate, median area / amplitude /
+    length / fill, short pulses per s), vt_area_checkpoint.png, vt_area_summary.md. Parameters from the run config
+    (``vt_area_det_v`` 0.03 V, ``vt_area_ext_v`` 0.01 V, ``vt_area_min_len_us`` 1000 µs). Length rule C and the
+    readouts relative to C− need several runs: ``run_vt_area_comparison``."""
+    p = run.p; ml = float(_vta(p, "vt_area_min_len_us"))
+    v = vt_area_run_pulses(run); v.to_csv(run.dir / "cache" / "vt_area_pulses.csv", index=False)
+    dur = float(v.drop_duplicates("file").vt_s.sum()) if len(v) else np.nan
+    d = droplet_pulses(v, ml)
+    s = dict(run_id=run.run_id, chip=run.chip, vt_s=dur, n_pulses=len(v), n_droplets=len(d),
+             droplets_per_s=len(d) / dur if dur == dur and dur else np.nan, short_per_s=(len(v) - len(d)) / dur if dur == dur and dur else np.nan,
+             area_med_Vus=d.area_Vus.median(), area_iqr_rel_pct=(d.area_Vus.quantile(.75) - d.area_Vus.quantile(.25)) / d.area_Vus.median() * 100 if len(d) else np.nan,
+             amp_med_V=d.amp_sm_V.median(), dur_med_us=d.dur_ext_us.median(), fill_med=d.fill.median(),
+             det_v=_vta(p, "vt_area_det_v"), ext_v=_vta(p, "vt_area_ext_v"), min_len_us=ml)
+    pd.DataFrame([s]).to_csv(run.table("vt_area_summary.csv"), index=False)
+    fig, ax = plt.subplots(1, 3, figsize=(16, 4.6))
+    sh = v[v.dur_ext_us < ml]
+    for a, (yc, yl) in zip(ax[:2], [("area_Vus", "area [V·µs]"), ("fill", "fill = area / (amplitude × length)")]):
+        a.scatter(sh.amp_sm_V, sh[yc], s=5, color="0.75", label=f"short < {ml:.0f} µs ({len(sh)})")
+        a.scatter(d.amp_sm_V, d[yc], s=6, color="#2a78d6", label=f"droplet-like ({len(d)})")
+        a.set(xscale="log", yscale="log" if yc == "area_Vus" else "linear", xlabel="amplitude above local baseline [V]", ylabel=yl)
+        a.legend(fontsize=7)
+    ax[0].set_title("area vs amplitude"); ax[1].set_title("pulse fill (low = spiky)")
+    if len(v):
+        bins = np.logspace(np.log10(max(v.dur_ext_us.min(), 50)), np.log10(v.dur_ext_us.max() * 1.05), 60)
+        ax[2].hist(v.dur_ext_us, bins=bins, color="0.75", label="all pulses"); ax[2].hist(d.dur_ext_us, bins=bins, color="#2a78d6", label="droplet-like")
+    ax[2].axvline(ml, color="k", ls=":", lw=1); ax[2].set(xscale="log", xlabel=f"pulse length at base + {s['ext_v']:g} V [µs]", ylabel="pulses",
+                                                         title="pulse length"); ax[2].legend(fontsize=7)
+    fig.suptitle(f"VT area – {run.label()} – PMT{run.sig} (threshold-free; detection {s['det_v']:g} V, extent to base + {s['ext_v']:g} V)",
+                 fontweight="bold"); fig.tight_layout(); fig.savefig(run.dir / "vt_area_checkpoint.png", dpi=110)
+    md = [f"# VT area – {run.label()}", "", f"*{_dt.date.today().isoformat()} · fads_tools {__version__} · VT files: "
+          f"{', '.join(v.file.unique()) if len(v) else 'none'} ({dur:.1f} s)*", "",
+          "| quantity | value |", "|---|---|"] + [f"| {k} | {round(x, 4) if isinstance(x, float) else x} |" for k, x in s.items()]
+    (run.dir / "vt_area_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    plt.show() if show else plt.close(fig)
+    return dict(pulses=v, droplets=d, summary=s, fig=fig)
+
+
+def _md_table(t: pd.DataFrame) -> str:
+    """Markdown table without the optional 'tabulate' package."""
+    return "\n".join(["| " + " | ".join(map(str, t.columns)) + " |", "|" + "---|" * len(t.columns)]
+                     + ["| " + " | ".join("" if x != x else str(x) for x in r) + " |" for r in t.itertuples(index=False)])
+
+
+def run_vt_area_comparison(experiment_dir, samples: dict, out_dir, ref: str = "C−", cplus: str | None = "C+",
+                           amp_range: dict | None = None, exp_label: str = "", show: bool = False, **kw) -> dict:
+    """Step 6 VT-area readout across runs (since 0.4.0.dev21): readouts relative to *ref* (C−) under length rule C.
+
+    *samples* {label: run_id} in *experiment_dir*/runs (several labels may share a run, split with *amp_range*
+    {label: (lo, hi)}). Pulses from ``vt_area_run_pulses`` (raw VTs, read only; nothing is written in the run folders).
+    Parameters (``vt_area_*``) from the first run's config unless given in *kw* (min_len_us, q, cplus_amp_v,
+    cplus_area_factor, cminus_frac). Writes *out_dir*/tables/vt_pulses_all.csv, vt_area_readouts.csv,
+    vt_area_classes_rule_C.csv and step6_vt_area_checkpoint.png + step6_vt_area_summary.md. All samples must be from one
+    chip and one gain (ratios to the own C− only – compare chips by ratios, never volts)."""
+    exp = Path(experiment_dir); out = Path(out_dir); (out / "tables").mkdir(parents=True, exist_ok=True)
+    runs = {rid: Run(exp / "runs" / f"run_{rid}") for rid in dict.fromkeys(samples.values())}
+    p0 = next(iter(runs.values())).p
+    par = dict(min_len_us=float(kw.get("min_len_us", _vta(p0, "vt_area_min_len_us"))), q=float(kw.get("q", _vta(p0, "vt_area_rule_c_q"))),
+               cplus_amp_v=float(kw.get("cplus_amp_v", _vta(p0, "vt_area_cplus_amp_v"))),
+               cplus_area_factor=float(kw.get("cplus_area_factor", _vta(p0, "vt_area_cplus_area_factor"))),
+               cminus_frac=float(kw.get("cminus_frac", _vta(p0, "vt_area_cminus_frac"))))
+    allp = {rid: vt_area_run_pulses(r) for rid, r in runs.items()}
+    v = pd.concat(allp.values(), ignore_index=True); v.to_csv(out / "tables" / "vt_pulses_all.csv", index=False)
+    res = vt_area_readouts({k: allp[rid] for k, rid in samples.items()}, ref=ref, cplus=cplus, amp_range=amp_range, **par)
+    ro = res["readouts"]; ro.insert(1, "run_id", ro["sample"].map(samples)); cl = res["classes"]
+    ro.to_csv(out / "tables" / "vt_area_readouts.csv", index=False); cl.to_csv(out / "tables" / "vt_area_classes_rule_C.csv", index=False)
+    chips = _chip_list(r.chip for r in runs.values()); gains = sorted({str(r.meta.get(f"gain{r.sig}", "")) for r in runs.values()})
+    flags = []
+    if len(chips) > 1:
+        flags.append(("warning", f"runs from several chips ({', '.join(chips)}) – compare chips by their own C− ratios, not in one table"))
+    if len(gains) > 1:
+        flags.append(("warning", f"runs at several gains ({', '.join(gains)} V) – amplitudes / areas not comparable in volts"))
+    # ---- checkpoint
+    fig, ax = plt.subplots(1, 3, figsize=(18, 5.2), gridspec_kw=dict(width_ratios=[1.3, 1, 1]))
+    keys = list(samples); cmu = res["rule_c"][ref]["ref_kept"]; refA = cmu.area_Vus.median()
+    for i, k in enumerate(keys):
+        u = res["rule_c"][k]["kept"]; r = u.area_Vus / refA if len(u) else pd.Series(dtype=float)
+        if len(r):
+            ax[0].plot([r.quantile(.1), r.quantile(.9)], [i, i], color="0.55", lw=1.2)
+            ax[0].plot([r.quantile(.25), r.quantile(.75)], [i, i], color="#2a78d6", lw=7, solid_capstyle="round")
+            ax[0].plot(r.median(), i, "o", color="white", mec="#2a78d6", mew=2, ms=9)
+            ax[0].annotate(f"{r.median():.3g}×  n={len(u)}", (1, i), xycoords=("axes fraction", "data"), xytext=(4, 0),
+                           textcoords="offset points", va="center", fontsize=8)
+    ax[0].set_yticks(range(len(keys))); ax[0].set_yticklabels(keys); ax[0].invert_yaxis(); ax[0].set_xscale("log"); ax[0].axvline(1, color="0.5", lw=1)
+    ax[0].set(xlabel=f"VT area / {ref} median (rule C)", title=f"VT area relative to {ref} (median, IQR, p10–p90)")
+    x = 0; xt, xl = [], []
+    for k in keys:
+        for on, hatch in [("amplitude", ""), ("area", "//")]:
+            r = cl[(cl["sample"] == k) & (cl.on == on)].iloc[0]; bot = 0
+            for f_, c_ in [("C_plus_like", "#eb6834"), ("between", "#b5bd3a"), ("C_minus_like", "#555555")]:
+                val = 0 if r[f_] != r[f_] else r[f_]
+                ax[1].bar(x, val, 0.8, bottom=bot, color=c_, hatch=hatch, edgecolor="white", label=f_.replace("_", " ") if x == 0 else None); bot += val
+            xt.append(x); xl.append(f"{k}\n{on[:4]}" if on == "amplitude" else f"\n{on[:4]}"); x += 1
+        x += 0.5
+    ax[1].set_xticks(xt); ax[1].set_xticklabels(xl, fontsize=7.5); ax[1].set(ylabel="% of droplets (rule C)",
+                                                                            title="class shares on amplitude vs area"); ax[1].legend(fontsize=7)
+    bins = np.logspace(np.log10(par["min_len_us"]), np.log10(max(v.dur_ext_us.max(), par["min_len_us"] * 2) * 1.05), 50) if len(v) else 10
+    for k in keys:
+        d = res["droplets"][k]
+        if len(d):
+            ax[2].hist(d.dur_ext_us, bins=bins, histtype="step", lw=1.6, density=True, label=f"{k} (n={len(d)}, {res['rule_c'][k]['frac_removed']:.0%} removed)")
+    ax[2].axvline(res["cutoff_us"], color="k", ls="--", lw=1.2, label=f"rule C: {ref} p{par['q']*100:.0f} = {res['cutoff_us']:.0f} µs")
+    ax[2].set(xscale="log", xlabel="droplet length [µs]", ylabel="density", title="droplet length and the rule-C limit"); ax[2].legend(fontsize=7)
+    fig.suptitle(f"Step 6 – VT area (threshold-free) under length rule C{'  |  ' + exp_label if exp_label else ''}  |  chip {', '.join(chips) or 'not recorded'}",
+                 fontsize=12, fontweight="bold", x=0.01, ha="left"); fig.tight_layout()
+    if flags:
+        fig.subplots_adjust(bottom=0.16 + 0.04 * len(flags)); _flags_footer(fig, flags, y0=0.01 + 0.04 * max(len(flags) - 1, 0))
+    fig.savefig(out / "step6_vt_area_checkpoint.png", dpi=110, bbox_inches="tight")
+    md = [f"# Step 6 – VT area under length rule C{' – ' + exp_label if exp_label else ''}", "",
+          f"*{_dt.date.today().isoformat()} · fads_tools {__version__} · chip {', '.join(chips) or 'not recorded'} · gain {', '.join(gains)} V*", "",
+          f"Droplet-like = length ≥ {par['min_len_us']:.0f} µs; rule C removes droplets longer than the {ref} p{par['q']*100:.0f} length "
+          f"({res['cutoff_us']:.0f} µs). Class limits: C+-like < {par['cplus_amp_v']:g} V (amplitude) / < {par['cplus_area_factor']:g}× the {cplus} median "
+          f"(area); C−-like ≥ {par['cminus_frac']:.0%} of the {ref} median.", "", "## Readouts relative to " + ref, "",
+          _md_table(ro.round(4)), "", "## Class shares (rule C, %)", "",
+          _md_table(cl.round(1)), "", "## Flags"] + \
+         ([f"- **{l}:** {t}" for l, t in flags] or ["- none"])
+    (out / "step6_vt_area_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    plt.show() if show else plt.close(fig)
+    return dict(pulses=v, readouts=ro, classes=cl, cutoff_us=res["cutoff_us"], window_us=res["window_us"], flags=flags, fig=fig, params=par)

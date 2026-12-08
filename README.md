@@ -86,6 +86,14 @@ r = f.run_step6_readouts(EXP, ds, pool_ids=['14a', '14b'], out_dir=EXP / '06_com
 ```
 → `06_comparison/tables/*`, `step6c_readouts_checkpoint.png`, `step6c_summary.md`. Examples: `test_040_readouts.py`, `test_040_wiring.py`.
 
+**VT area + length rule C (optional, since 0.4.0.dev21)** – threshold-free readout for spiky / partly digested droplets (day 4):
+```python
+r = f.run_vt_area(f.Run(EXP / 'runs' / 'run_04'))     # per run: droplet count, rate, area / amplitude / length / fill
+out = f.run_vt_area_comparison(EXP, {'C−': '04', 'C+': '05', 'Enzyme 1': '07', 'Enzyme 2': '08'}, EXP / '06_comparison',
+                               amp_range={'C+': (0, 2.5)})   # optional amplitude cut per sample
+```
+→ `06_comparison/tables/vt_area_readouts.csv` (area / amplitude vs C− under rule C), `vt_area_classes_rule_C.csv`, `step6_vt_area_checkpoint.png`. One chip and one gain per call. Example: `test_040_vtarea.py`.
+
 ## Backlog (agreed with Paweł, 2026-12-02 – from 261201 day 2)
 Planned as **0.4.0, before the 261202 (day 3) analysis** – items 1–3 first. **Items 1–3 done in 0.4.0.dev1 (2026-12-03); baseline checks moved into the new step 2a in 0.4.0.dev2** (+ within-recording trend / slow / fast swings), see CHANGELOG.
 1. ✅ **Two VTs per run** (VT → droplets → VT from day 3 on): `vt_file_after` in `runs.csv`; step 2 reports both baselines and the change between them. Test case: 261201 06a/06b.
@@ -103,7 +111,7 @@ Verification: each port must reproduce the 261201 tables to the decimal (as `tes
 10. ✅ (0.4.0.dev11, `run_vt_readout`) **VT-pulse readout as a toolkit function** (Paweł 2026-12-04: VT files more useful when the threshold is badly placed): pulses in the VT measured above the local baseline (running median ~40 ms; detection on the 50 µs-smoothed trace, ≥ 200 µs), raw-max and smoothed amplitude, FWHM, rate. Prototype in the 261202 (day 3) analysis: `06_comparison/pre/vt_pulse_analysis.py`, validated on day 1 singles (0.2–1 mg/mL within ±1.7 %; 0.1 mg/mL −9 %) and day 3 run 01 (−4 %). Also: share of pulses a given threshold captures (threshold advice at the bench).
 
 ### Backlog – from 261203 (day 4, enzyme test, two chips; Paweł, 2026-12-04)
-11. **VT-area readout + length rule** as toolkit functions: area = Σ(raw − local baseline) over the pulse (threshold-free); length rule C = remove only droplets longer than the negative control's p95 (merged), keep shorter ones (digested droplets can be short / spiky). Port from the day 4 analysis scripts; must reproduce their tables to the decimal.
+11. ✅ (0.4.0.dev21, `run_vt_area`, `run_vt_area_comparison`) **VT-area readout + length rule** as toolkit functions: area = Σ(raw − local baseline) over the pulse (threshold-free); length rule C = remove only droplets longer than the negative control's p95 (merged), keep shorter ones (digested droplets can be short / spiky). Port from the day 4 analysis scripts; must reproduce their tables to the decimal.
 12. ✅ (0.4.0.dev18, `window_suggest: peak`) **Automatic step 3 window misplaced** (3 of 5 SADS runs on day 4): run 04 lower edge at the FWHM mode (cut the cluster in half); run 05 picked the short ~100 µs events instead of the droplets.
 13. ✅ (0.4.0.dev14, `blank_max_ratio`) **Concentration-0 populations in step 4** (positive control): k = centre / concentration = ∞ and the centre is taken from the wrong peak → manual centre needed.
 14. ✅ (0.4.0.dev15, `vt_det_v` / `vt_fwhm_us`) **`run_vt_readout` defaults:** detection 0.08 V misses dim populations (~0.07 V; 0.03 V validated on the no-droplets trace); the 400–2400 µs FWHM filter drops long flat pulses (lens chip).

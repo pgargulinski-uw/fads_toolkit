@@ -15,6 +15,13 @@ params:
   vt_snippet_ms: 100
   vt_min_pulse_fwhm_us: 200     # VT pulses with FWHM >= this count as droplet-like
   vt_det_v: 0.03                # run_vt_readout: detection above the LOCAL baseline (smoothed 50 µs, >= 200 µs)
+  vt_area_det_v: 0.03          # run_vt_area / run_vt_area_comparison: detection above the LOCAL baseline (smoothed 50 µs, >= 200 µs)
+  vt_area_ext_v: 0.01          # pulse extent (droplet length) extended to where the smoothed trace falls below base + this
+  vt_area_min_len_us: 1000     # droplet-like = extent >= this (shorter = oil events / fragments, day 4)
+  vt_area_rule_c_q: 0.95       # length rule C: remove droplets longer than this quantile of the C− length (merged)
+  vt_area_cplus_amp_v: 0.15    # class C+-like on amplitude: < this [V above local baseline]
+  vt_area_cplus_area_factor: 2.0  # class C+-like on area: < this × the C+ median area (rule C)
+  vt_area_cminus_frac: 0.85    # class C−-like: >= this × the C− median (rule C)
   vt_fwhm_us: [400, 2400]       # run_vt_readout: droplet FWHM range for the main population (widen for long flat pulses, e.g. lens chip)
   flag_max_noise_fraction: 0.3
   flag_max_saturated_fraction: 0.05
